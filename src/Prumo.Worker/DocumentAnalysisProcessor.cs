@@ -11,11 +11,12 @@ using Prumo.Infrastructure.Persistence;
 using Npgsql;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Prumo.Application.Radar;
 
 namespace Prumo.Worker;
 
-public sealed class DocumentAnalysisProcessor
+public sealed partial class DocumentAnalysisProcessor
 {
     internal static readonly TimeSpan BatchDelay = TimeSpan.FromMinutes(3);
     private readonly PrumoDbContext dbContext;
@@ -170,8 +171,18 @@ public sealed class DocumentAnalysisProcessor
             throw new InvalidOperationException(quality.Error ?? "Texto do documento invalido.");
         }
 
-        document.SetTextHash(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(NormalizeEvidence(extraction.Text)))).ToLowerInvariant());
-        if (await TryReuseAnalysisAsync(job, document, cancellationToken)) return;
+        var normalizedText = RadarEventPolicy.Normalize(extraction.Text);
+        var comparisonText = normalizedText;
+        if (normalizedText.Contains("ATA DA REUNIÃO", StringComparison.OrdinalIgnoreCase)
+            && normalizedText.Contains("ORDEM DO DIA:", StringComparison.OrdinalIgnoreCase)
+            && normalizedText.Contains("DELIBERAÇÕES TOMADAS:", StringComparison.OrdinalIgnoreCase))
+        {
+            // The chair of the session is separate from the resolutions recorded in the minutes.
+            comparisonText = MeetingChair().Replace(normalizedText, "$1");
+        }
+        document.SetTextHash(HashText(comparisonText));
+        var originalTextHash = comparisonText == normalizedText ? null : HashText(normalizedText);
+        if (await TryReuseAnalysisAsync(job, document, cancellationToken, originalTextHash)) return;
 
         var context = await BuildDocumentContextAsync(document, cancellationToken);
         logger.LogInformation("Iniciando analise do documento {DocumentId}; providerModel={Model}; promptVersion={PromptVersion}.", document.Id, aiAnalysisService.Model, aiAnalysisService.PromptVersion);
@@ -235,17 +246,21 @@ public sealed class DocumentAnalysisProcessor
         logger.LogInformation("Analise persistida com sucesso para o documento {DocumentId} e job {JobId}.", document.Id, job.Id);
     }
 
-    private static string NormalizeEvidence(string text)
-        => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    [GeneratedRegex(@"(\bMESA:\s+Assumiu a presidência dos trabalhos)\s+(?:o|a)\s+Sra?\.\s+[^,.;:]{3,150}(?=,\s+que convidou\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MeetingChair();
 
-    private async Task<bool> TryReuseAnalysisAsync(ProcessingJob job, Document document, CancellationToken cancellationToken)
+    private static string HashText(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    private async Task<bool> TryReuseAnalysisAsync(ProcessingJob job, Document document, CancellationToken cancellationToken, string? originalTextHash = null)
     {
         // Failed copies must not suppress analysis; only reuse a persisted result.
         if (await dbContext.DocumentAnalyses.AnyAsync(item => item.DocumentId == document.Id, cancellationToken)) return false;
         var canonical = await dbContext.Documents
             .Where(item => item.Id != document.Id && item.AssetId == document.AssetId && item.DuplicateOfDocumentId == null
                 && ((document.FileHash != null && item.FileHash == document.FileHash)
-                    || (document.TextHash != null && item.TextHash == document.TextHash))
+                    || (document.TextHash != null && item.TextHash == document.TextHash)
+                    || (originalTextHash != null && item.TextHash == originalTextHash))
                 && dbContext.DocumentAnalyses.Any(analysis => analysis.DocumentId == item.Id))
             .OrderBy(item => item.DiscoveredAt).ThenBy(item => item.Id)
             .FirstOrDefaultAsync(cancellationToken);

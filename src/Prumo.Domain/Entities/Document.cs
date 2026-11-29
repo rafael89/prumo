@@ -124,7 +124,7 @@ public sealed class Document
         if (canonical.Id == Id || canonical.AssetId != AssetId || canonical.DuplicateOfDocumentId.HasValue)
             throw new ArgumentException("O documento original deve ser do mesmo ativo e não pode ser uma cópia.", nameof(canonical));
         DuplicateOfDocumentId = canonical.Id;
-        MarkIgnored($"Conteúdo idêntico ao documento {canonical.Id}; análise já realizada para este ativo.");
+        MarkIgnored($"Conteúdo de análise equivalente ao documento {canonical.Id}; análise já realizada para este ativo.");
     }
 
     public void MarkProcessed()

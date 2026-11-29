@@ -6,11 +6,22 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const server = await createServer({ server: { middlewareMode: true } })
 let DocumentAnalysisContent
+let newsPreview
 try {
   ;({ DocumentAnalysisContent } = await server.ssrLoadModule('/src/components/DocumentAnalysisContent.tsx'))
+  ;({ newsPreview } = await server.ssrLoadModule('/src/utils/documentAnalysis.ts'))
 } finally {
   await server.close()
 }
+
+test('news previews keep names and roles after abbreviations', () => {
+  const headline = 'Eleição do Sr. Marco Aurélio Martins da Costa Vasconcelos como Presidente do Conselho de Administração.'
+  assert.equal(newsPreview(`  ${headline}\n`), headline)
+  const preview = newsPreview(`${headline} ${'A companhia comunicou a decisão aos acionistas. '.repeat(4)}`)
+  assert.ok(preview.startsWith(`${headline} A companhia`))
+  assert.ok(preview.length <= 160)
+  assert.ok(preview.endsWith('…'))
+})
 const analysis = {
   importance: 'Informative', classification: 'Distribution', summary: 'Resumo do documento',
   impact: 'Impacto do documento', suggestedAction: 'Monitor', requiresAction: false,

@@ -45,8 +45,12 @@ function documentTypeLabel(document: DocumentItem) {
 }
 
 function DocumentJobDetails({ document }: { document: DocumentItem | null }) {
-  if (!document?.lastError && !document?.ignoredReason) return null
-  return <div className={`document-job-details mt-8 mb-6 rounded-2xl border p-4 text-sm ${document.ignoredReason ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-rose-200 bg-rose-50 text-rose-900'}`}>{document.ignoredReason && <><p className="font-semibold">Documento ignorado</p><p className="mt-2 wrap-break-word">{document.ignoredReason}</p></>}{document.lastError && <><p className="font-semibold">Último erro ({document.jobStatus ?? 'Falha'})</p><p className="mt-2 wrap-break-word">{document.lastError}</p>{document.retryAt && <p className="mt-2 text-xs">Próxima tentativa: {formatDate(document.retryAt)}</p>}</>}</div>
+  if (!document?.lastError) return null
+  return <div className="document-job-details mt-8 mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
+    <p className="font-semibold">Último erro ({document.jobStatus ?? 'Falha'})</p>
+    <p className="mt-2 wrap-break-word">{document.lastError}</p>
+    {document.retryAt && <p className="mt-2 text-xs">Próxima tentativa: {formatDate(document.retryAt)}</p>}
+  </div>
 }
 
 export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedDocumentId }: DocumentsSectionProps) {
@@ -155,7 +159,13 @@ export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedD
       <section id="document-details" className="scroll-mt-6 rounded-[1.75rem] border border-slate-200 bg-white p-6 shadow-sm">
         {!selectedDocument && <p className="text-sm text-slate-500">Selecione um documento para ver os detalhes.</p>}
         {selectedDocument && <div className="space-y-6"><div className="border-b border-slate-200 pb-4"><p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">Detalhe do documento</p><h2 className="mt-3 text-3xl font-semibold">{selectedDocument.ticker}</h2><p className="mt-2 text-sm text-slate-500">{selectedDocument.assetName} - {selectedDocument.sourceName}</p><div className="mt-4 grid gap-2 text-sm text-slate-600 md:grid-cols-2"><span>Publicado em {formatDate(selectedDocument.publishedAt)}</span><span>Status {processingStatuses[selectedDocument.processingStatus] ?? 'Desconhecido'}</span><span>Processado em {formatDate(selectedDocument.processedAt)}</span><a href={officialDocumentUrl(selectedDocument.sourceUrl)} target="_blank" rel="noreferrer" className="text-amber-700 hover:text-amber-800"><FontAwesomeIcon icon={faArrowUpRightFromSquare} className="mr-2" />Exibir documento oficial</a></div></div>
-          {analysis.isLoading && <LoadingState message="Carregando análise…" className="my-4" />}{analysis.isError && <p className="text-sm text-rose-700">N&atilde;o foi poss&iacute;vel carregar a an&aacute;lise deste documento.</p>}{!analysis.isLoading && !analysis.isError && !analysis.data && <div className="rounded-2xl border border-dashed border-slate-300 bg-stone-50 p-5 text-sm text-slate-600">Nenhuma an&aacute;lise validada foi encontrada para este documento ainda.</div>}
+          {selectedDocument.ignoredReason && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <p className="font-semibold">Documento ignorado</p>
+            <p className="mt-2 wrap-break-word">{selectedDocument.ignoredReason}</p>
+          </div>}
+          {analysis.isLoading && <LoadingState message="Carregando análise…" className="my-4" />}
+          {analysis.isError && <p className="text-sm text-rose-700">Não foi possível carregar a análise deste documento.</p>}
+          {!selectedDocument.ignoredReason && !analysis.isLoading && !analysis.isError && !analysis.data && <div className="rounded-2xl border border-dashed border-slate-300 bg-stone-50 p-5 text-sm text-slate-600">Nenhuma análise validada foi encontrada para este documento ainda.</div>}
           {analysis.data && <DocumentAnalysisContent analysis={analysis.data} />}
         </div>}
       </section>

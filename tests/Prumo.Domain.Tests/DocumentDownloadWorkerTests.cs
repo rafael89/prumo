@@ -1,14 +1,26 @@
 using System.Net;
+using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Prumo.Application.PortfolioImports;
+using Prumo.Infrastructure.Documents;
 using Prumo.Worker;
 
 namespace Prumo.Domain.Tests;
 
 public sealed class DocumentDownloadWorkerTests
 {
+    private const string CvmPublishedUrl = "https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?Tela=ext&descTipo=IPE&numProtocolo=1556090&numSequencia=1080796&numVersao=1";
+    private const string CvmDownloadPage = """
+        <!DOCTYPE html><html><head><link href="App_Themes/CVM/Calendar/Skins/CVM/Calendar.css" rel="stylesheet" />
+        <title>ENET Download de Documento</title></head><body><form id="form1"></form></body></html>
+        """;
+    private const string OfficialHtml = """
+        <html><body><h1>Companhia de Exemplo S.A.</h1><p>CNPJ 17.344.597/0001-94</p>
+        <p>Comunicado aos acionistas sobre os dividendos intercalares referentes ao primeiro semestre.</p></body></html>
+        """;
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -18,10 +30,10 @@ public sealed class DocumentDownloadWorkerTests
         using var client = new HttpClient(handler);
         using var fixture = new Fixture();
 
-        using var response = await fixture.Worker.SendDownloadWithRetryAsync(client, Guid.NewGuid(),
+        var result = await fixture.Worker.DownloadPayloadAsync(client, Guid.NewGuid(),
             "https://fnet.bmfbovespa.com.br/fnet/publico/downloadDocumento?id=123", TestContext.Current.CancellationToken);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(DocumentPayloadKind.Pdf, result.Kind);
         Assert.Equal(failures + 1, handler.Requests.Count);
         Assert.Equal(handler.Requests.Count, handler.Requests.Distinct().Count());
         Assert.All(handler.Headers, headers =>
@@ -42,7 +54,7 @@ public sealed class DocumentDownloadWorkerTests
         using var fixture = new Fixture();
         var documentId = Guid.NewGuid();
 
-        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => fixture.Worker.SendDownloadWithRetryAsync(
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => fixture.Worker.DownloadPayloadAsync(
             client, documentId, "https://example.com/document?secret=hidden", TestContext.Current.CancellationToken));
 
         Assert.Equal((HttpStatusCode)status, exception.StatusCode);
@@ -52,16 +64,18 @@ public sealed class DocumentDownloadWorkerTests
         Assert.DoesNotContain("secret", exception.Message);
     }
 
-    [Fact]
-    public async Task CancelamentoInterrompeRetentativa()
+    [Theory]
+    [InlineData("https://example.com/document")]
+    [InlineData(CvmPublishedUrl)]
+    public async Task CancelamentoInterrompeRetentativa(string downloadUrl)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         using var handler = new DownloadHandler(int.MaxValue, onFailure: cts.Cancel);
         using var client = new HttpClient(handler);
         using var fixture = new Fixture();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Worker.SendDownloadWithRetryAsync(
-            client, Guid.NewGuid(), "https://example.com/document", cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Worker.DownloadPayloadAsync(
+            client, Guid.NewGuid(), downloadUrl, cts.Token));
 
         Assert.Single(handler.Requests);
     }
@@ -69,25 +83,86 @@ public sealed class DocumentDownloadWorkerTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    public async Task Uses_cvm_consultation_download_with_fallback_to_the_published_url(int failures)
+    public async Task UsaConsultaCvmComFallbackSeHouverFalhaHttp(int failures)
     {
         using var handler = new DownloadHandler(failures, status: 404);
         using var client = new HttpClient(handler);
         using var fixture = new Fixture();
-        const string publishedUrl = "https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?Tela=ext&descTipo=IPE&numProtocolo=1556090&numSequencia=1080796&numVersao=1";
+        var result = await fixture.Worker.DownloadPayloadAsync(client, Guid.NewGuid(), CvmPublishedUrl, TestContext.Current.CancellationToken);
 
-        using var response = await fixture.Worker.SendDownloadWithRetryAsync(client, Guid.NewGuid(), publishedUrl, TestContext.Current.CancellationToken);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(DocumentPayloadKind.Pdf, result.Kind);
         Assert.Equal(failures + 1, handler.Requests.Count);
         var consultation = handler.Requests[0].RequestUri!;
         Assert.Equal("/ENETCONSULTA/frmDownloadDocumento.aspx", consultation.AbsolutePath);
         Assert.Contains("Tela=99", consultation.Query);
         Assert.Contains("numProtocolo=1556090", consultation.Query);
-        if (failures > 0) Assert.Equal(new Uri(publishedUrl), handler.Requests[1].RequestUri);
+        if (failures > 0) Assert.Equal(new Uri(CvmPublishedUrl), handler.Requests[1].RequestUri);
     }
 
-    private sealed class DownloadHandler(int failures, int status = 520, Action? onFailure = null) : HttpMessageHandler
+    [Theory]
+    [InlineData(CvmDownloadPage, null)]
+    [InlineData(OfficialHtml, "https://www.rad.cvm.gov.br/ENETCONSULTA/Shared/Login.aspx?ValidSession=0")]
+    [InlineData(OfficialHtml, "https://example.com/redirect")]
+    [InlineData("", null)]
+    [InlineData("abc", null)]
+    public async Task TentaEnderecoPublicadoQuandoConsultaCvmRetornaHttp200SemDocumento(string body, string? finalUrl)
+    {
+        using var handler = new DownloadHandler(0, createResponse: requestCount => requestCount == 1
+            ? HtmlResponse(body, finalUrl)
+            : HtmlResponse(OfficialHtml));
+        using var client = new HttpClient(handler);
+        using var fixture = new Fixture();
+
+        var result = await fixture.Worker.DownloadPayloadAsync(client, Guid.NewGuid(), CvmPublishedUrl, TestContext.Current.CancellationToken);
+
+        Assert.Equal(DocumentPayloadKind.Html, result.Kind);
+        Assert.Equal(OfficialHtml, Encoding.UTF8.GetString(result.Payload));
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(new Uri(CvmPublishedUrl), handler.Requests[1].RequestUri);
+    }
+
+    [Fact]
+    public async Task InformaRotaFinalSemExporQueryOuCorpoQuandoCvmNaoEntregaDocumento()
+    {
+        using var handler = new DownloadHandler(0, createResponse: requestCount => requestCount == 1
+            ? HtmlResponse(CvmDownloadPage)
+            : HtmlResponse(CvmDownloadPage, "https://www.rad.cvm.gov.br/ENET/Shared/Login.aspx?secret=hidden"));
+        using var client = new HttpClient(handler);
+        using var fixture = new Fixture();
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Worker.DownloadPayloadAsync(
+            client, Guid.NewGuid(), CvmPublishedUrl, TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Contains("/ENET/Shared/Login.aspx", exception.Message);
+        Assert.Contains("HTTP 200", exception.Message);
+        Assert.Contains("text/html", exception.Message);
+        Assert.DoesNotContain("secret", exception.Message);
+        Assert.DoesNotContain("<!DOCTYPE", exception.Message);
+    }
+
+    [Fact]
+    public async Task ConsultaCvmJaNormalizadaNaoDisparaUmaRequisicaoDuplicada()
+    {
+        using var handler = new DownloadHandler(0, createResponse: _ => HtmlResponse(CvmDownloadPage));
+        using var client = new HttpClient(handler);
+        using var fixture = new Fixture();
+        const string consultationUrl = "https://www.rad.cvm.gov.br/ENETCONSULTA/frmDownloadDocumento.aspx?CodigoInstituicao=1&Tela=99&descTipo=IPE&numProtocolo=1556090";
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Worker.DownloadPayloadAsync(
+            client, Guid.NewGuid(), consultationUrl, TestContext.Current.CancellationToken));
+
+        Assert.Equal(new Uri(consultationUrl), Assert.Single(handler.Requests).RequestUri);
+    }
+
+    private static HttpResponseMessage HtmlResponse(string body, string? finalUrl = null) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "text/html"),
+        RequestMessage = finalUrl is null ? null : new HttpRequestMessage(HttpMethod.Get, finalUrl)
+    };
+
+    private sealed class DownloadHandler(int failures, int status = 520, Action? onFailure = null,
+        Func<int, HttpResponseMessage>? createResponse = null) : HttpMessageHandler
     {
         public List<HttpRequestMessage> Requests { get; } = [];
         public List<(string Accept, string Referer, string UserAgent)> Headers { get; } = [];
@@ -97,8 +172,16 @@ public sealed class DocumentDownloadWorkerTests
             Requests.Add(request);
             Headers.Add((request.Headers.Accept.ToString(), request.Headers.Referrer?.ToString() ?? "", request.Headers.UserAgent.ToString()));
             var failed = Requests.Count <= failures;
-            if (failed) onFailure?.Invoke();
-            return Task.FromResult(new HttpResponseMessage(failed ? (HttpStatusCode)status : HttpStatusCode.OK));
+            if (failed)
+            {
+                onFailure?.Invoke();
+                return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status));
+            }
+
+            return Task.FromResult(createResponse?.Invoke(Requests.Count) ?? new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent("%PDF-1.7"u8.ToArray())
+            });
         }
     }
 

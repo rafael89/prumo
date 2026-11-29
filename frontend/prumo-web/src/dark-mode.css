@@ -12,6 +12,7 @@
 [data-theme='dark'] .bg-slate-950\/50 { background-color: rgb(2 6 23 / 0.7); }
 [data-theme='dark'] .text-slate-950,
 [data-theme='dark'] .text-slate-900 { color: #f8fafc; }
+[data-theme='dark'] .dashboard-show-more { color: #fff; }
 [data-theme='dark'] .text-slate-800 { color: #e2e8f0; }
 [data-theme='dark'] .text-slate-700 { color: #cbd5e1; }
 [data-theme='dark'] .text-slate-600,

@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
 using System.Diagnostics;
-using System.Text;
 using Prumo.Application.Abstractions;
 using Prumo.Application.Documents;
 using Prumo.Application.PortfolioImports;
@@ -160,24 +159,7 @@ public sealed class DocumentDownloadWorker : BackgroundService
         }
 
         var client = httpClientFactory.CreateClient("documents");
-        Uri.TryCreate(job.Document.DownloadUrl, UriKind.Absolute, out var downloadUri);
-        using var response = await SendDownloadWithRetryAsync(client, job.Document.Id, job.Document.DownloadUrl, cancellationToken);
-        var payload = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        var detected = DocumentPayloadDetector.TryDetect(payload, response.Content.Headers.ContentType?.MediaType, out var payloadKind);
-        if (!detected && (OfficialCvmHtmlExtractor.IsOfficialCvmUrl(downloadUri) || OfficialCvmHtmlExtractor.IsOfficialFnetUrl(downloadUri))
-            && OfficialCvmHtmlExtractor.TryExtract(payload, out _))
-        {
-            payloadKind = DocumentPayloadKind.Html;
-            detected = true;
-        }
-        if (!detected)
-        {
-            var contentType = response.Content.Headers.ContentType?.MediaType ?? "<ausente>";
-            var preview = Encoding.UTF8.GetString(payload, 0, Math.Min(payload.Length, 120))
-                .Replace('\r', ' ')
-                .Replace('\n', ' ');
-            throw new InvalidOperationException($"Download do documento não retornou PDF/XML/HTML oficial válido; contentType={contentType}; preview={preview}");
-        }
+        var (payload, payloadKind) = await DownloadPayloadAsync(client, job.Document.Id, job.Document.DownloadUrl, cancellationToken);
 
         await using var content = new MemoryStream(payload, writable: false);
         var extension = payloadKind switch { DocumentPayloadKind.Xml => "xml", DocumentPayloadKind.Html => "html", _ => "pdf" };
@@ -195,23 +177,51 @@ public sealed class DocumentDownloadWorker : BackgroundService
         job.Document.MarkDownloaded(storedFile.Path, storedFile.Hash);
     }
 
-    internal async Task<HttpResponseMessage> SendDownloadWithRetryAsync(HttpClient client, Guid documentId, string downloadUrl, CancellationToken cancellationToken)
+    internal async Task<(byte[] Payload, DocumentPayloadKind Kind)> DownloadPayloadAsync(
+        HttpClient client, Guid documentId, string downloadUrl, CancellationToken cancellationToken)
     {
         Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri);
         if (GetCvmConsultationUrl(uri) is { } consultationUrl)
         {
-            // Buffer the official CVM response here so an interrupted PDF can fall back to the published URL.
             try
             {
-                var consultation = await client.GetAsync(consultationUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
-                if (consultation.IsSuccessStatusCode) return consultation;
-                consultation.Dispose();
+                using var consultation = await client.GetAsync(consultationUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
+                consultation.EnsureSuccessStatusCode();
+                return await ReadDocumentPayloadAsync(consultation, documentId, consultationUrl, cancellationToken);
             }
-            catch (HttpRequestException exception)
+            catch (Exception exception) when (exception is HttpRequestException or InvalidDataException
+                || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
                 logger.LogDebug(exception, "Consulta CVM indisponível, tentando o endereço publicado para {DocumentId}.", documentId);
             }
         }
+
+        using var response = await SendPublishedDownloadAsync(client, documentId, downloadUrl, uri, cancellationToken);
+        return await ReadDocumentPayloadAsync(response, documentId, uri, cancellationToken);
+    }
+
+    private static async Task<(byte[] Payload, DocumentPayloadKind Kind)> ReadDocumentPayloadAsync(
+        HttpResponseMessage response, Guid documentId, Uri? requestedUri, CancellationToken cancellationToken)
+    {
+        var payload = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        var contentType = response.Content.Headers.ContentType?.MediaType;
+        if (DocumentPayloadDetector.TryDetect(payload, contentType, out var kind)) return (payload, kind);
+
+        var responseUri = response.RequestMessage?.RequestUri ?? requestedUri;
+        if (IsOfficialDocumentUrl(requestedUri) && IsOfficialDocumentUrl(responseUri)
+            && OfficialCvmHtmlExtractor.TryExtract(payload, out _))
+            return (payload, DocumentPayloadKind.Html);
+
+        throw new InvalidDataException($"Download do documento não retornou PDF/XML/HTML oficial válido; documento={documentId}; host={responseUri?.Host}; rota={responseUri?.AbsolutePath}; HTTP {(int)response.StatusCode}; contentType={contentType ?? "<ausente>"}; bytes={payload.Length}");
+    }
+
+    private static bool IsOfficialDocumentUrl(Uri? uri) =>
+        uri is not null && !uri.AbsolutePath.EndsWith("/Shared/Login.aspx", StringComparison.OrdinalIgnoreCase)
+            && (OfficialCvmHtmlExtractor.IsOfficialCvmUrl(uri) || OfficialCvmHtmlExtractor.IsOfficialFnetUrl(uri));
+
+    private async Task<HttpResponseMessage> SendPublishedDownloadAsync(
+        HttpClient client, Guid documentId, string downloadUrl, Uri? uri, CancellationToken cancellationToken)
+    {
         for (var attempt = 0; ; attempt++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, downloadUrl);
@@ -243,16 +253,19 @@ public sealed class DocumentDownloadWorker : BackgroundService
 
     private static Uri? GetCvmConsultationUrl(Uri? uri)
     {
+        const string consultationPath = "/ENETCONSULTA/frmDownloadDocumento.aspx";
         if (!OfficialCvmHtmlExtractor.IsOfficialCvmUrl(uri)
             || !uri!.AbsolutePath.EndsWith("/frmDownloadDocumento.aspx", StringComparison.OrdinalIgnoreCase)) return null;
         var parameters = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries);
         if (!parameters.Contains("descTipo=IPE", StringComparer.OrdinalIgnoreCase)) return null;
+        if (uri.AbsolutePath.Equals(consultationPath, StringComparison.OrdinalIgnoreCase)
+            && parameters.Contains("Tela=99", StringComparer.OrdinalIgnoreCase)) return null;
         var consultation = new UriBuilder(uri)
         {
-            Path = "/ENETCONSULTA/frmDownloadDocumento.aspx",
+            Path = consultationPath,
             Query = "Tela=99&" + string.Join('&', parameters.Where(parameter => !parameter.StartsWith("Tela=", StringComparison.OrdinalIgnoreCase)))
         }.Uri;
-        return consultation == uri ? null : consultation;
+        return consultation;
     }
 
     private static string GetFnetDocumentId(Uri uri) =>

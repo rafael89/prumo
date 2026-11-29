@@ -61,7 +61,8 @@ public static class DocumentPayloadDetector
 
     private static bool LooksLikePdf(byte[] payload)
     {
-        var limit = Math.Min(Math.Max(0, payload.Length - 5), 1024);
+        if (payload.Length < 5) return false;
+        var limit = Math.Min(payload.Length - 5, 1024);
         for (var index = 0; index <= limit; index++)
         {
             if (payload[index] == (byte)'%'

@@ -252,6 +252,41 @@ public sealed class DocumentAnalysisProcessorTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reuses_revised_minutes_only_when_the_decision_is_unchanged(bool changedDecision)
+    {
+        await using var db = CreateDbContext();
+        var seeded = await SeedDocumentScenarioAsync(db);
+        var ct = TestContext.Current.CancellationToken;
+        var revision = new Document(seeded.Document.AssetId, DocumentType.Other, seeded.Document.PublishedAt.AddDays(1),
+            "CVM/FNET", "ata-v2", "https://example.test/ata-v2", "ata-v2", sourceSpecies: "Ata");
+        revision.MarkDownloaded("ata-v2.pdf", "ata-v2-hash");
+        var job = new ProcessingJob(revision.Id, ProcessingJobType.AnalyzeDocument, DateTimeOffset.UtcNow);
+        job.Start(DateTimeOffset.UtcNow);
+        db.AddRange(revision, job);
+        await db.SaveChangesAsync(ct);
+
+        const string original = """
+            ATA DA REUNIÃO EXTRAORDINÁRIA DO CONSELHO DE ADMINISTRAÇÃO
+            MESA: Assumiu a presidência dos trabalhos o Sr. José Ferreira, que convidou a secretária.
+            ORDEM DO DIA: Eleição de presidente do conselho.
+            DELIBERAÇÕES TOMADAS: Eleição de Paulo Mendes, com mandato até a assembleia de 2027.
+            """;
+        var revised = original.Replace("José Ferreira", "Paulo Mendes");
+        if (changedDecision) revised = revised.Replace("2027", "2028");
+        await CreateProcessor(db, new FakeFileStorage(new MemoryStream()), new FakePdfTextExtractor(new(true, original, null)),
+            new FakeAiAnalysisService(), deletePdfAfterAnalysis: true).ProcessAsync(seeded.Job, ct);
+        IAiAnalysisService ai = changedDecision ? new FakeAiAnalysisService() : new ThrowingAiAnalysisService(new Exception("Não deve chamar IA"));
+        await CreateProcessor(db, new FakeFileStorage(new MemoryStream()), new FakePdfTextExtractor(new(true, revised, null)),
+            ai, deletePdfAfterAnalysis: true).ProcessAsync(job, ct);
+
+        Assert.Equal(changedDecision ? 2 : 1, await db.DocumentAnalyses.CountAsync(ct));
+        Assert.Equal(changedDecision ? null : seeded.Document.Id, revision.DuplicateOfDocumentId);
+        Assert.Equal(ProcessingJobStatus.Completed, job.Status);
+    }
+
+    [Theory]
     [InlineData(true, 0, true)]
     [InlineData(true, -4, false)]
     [InlineData(false, 0, false)]
