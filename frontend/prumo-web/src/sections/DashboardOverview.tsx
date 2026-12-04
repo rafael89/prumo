@@ -194,7 +194,7 @@ function RadarCard({ items, portfolioId }: { items: DashboardAssessment[]; portf
       </div> : <div key={item.assessmentId} className="grid min-w-0 grid-cols-2 gap-3 py-3 first:pt-0 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-start">
         <div className="order-1 flex flex-wrap gap-1.5 sm:order-1"><RadarPriorityIcon priority={item.attentionPriority} /></div><div className="order-3 col-span-2 min-w-0 sm:order-2 sm:col-span-1"><h3 className="text-sm font-semibold text-slate-950"><span className="mr-2 text-amber-700">{item.asset}</span>{item.eventSummary}</h3></div>{formatRelativeDate(item.occurredAt) && <span className="order-2 justify-self-end text-xs text-slate-500 sm:order-3 sm:text-right">{formatRelativeDate(item.occurredAt)}</span>}
       </div>)}
-    </div>}{items.length > visibleCount && <button type="button" onClick={() => setVisibleCount(current => Math.min(current + 3, items.length))} className="dashboard-show-more mt-4 inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-900 hover:underline focus-visible:underline"><span className="text-[11px] leading-none">Mostrar mais</span> <FontAwesomeIcon icon={faArrowDown} className="text-[0.55rem]" /></button>}{selectedItem && <RecentAnalysisModal item={selectedItem} portfolioId={portfolioId} isResolved={selectedItem.status === 3 || selectedItem.status === 'Closed'} onClose={() => setSelectedItem(null)} onResolve={() => statusMutation.mutate(selectedItem.assessmentId)} actionPending={statusMutation.isPending} />}
+    </div>}{items.length > visibleCount && <button type="button" onClick={() => setVisibleCount(current => Math.min(current + 3, items.length))} className="mt-4 inline-flex cursor-pointer items-center gap-1.5 font-semibold text-sky-700 hover:text-sky-900 hover:underline focus-visible:underline"><span className="text-[11px] leading-none">Mostrar mais</span> <FontAwesomeIcon icon={faArrowDown} className="text-[0.55rem]" /></button>}{selectedItem && <RecentAnalysisModal item={selectedItem} portfolioId={portfolioId} isResolved={selectedItem.status === 3 || selectedItem.status === 'Closed'} onClose={() => setSelectedItem(null)} onResolve={() => statusMutation.mutate(selectedItem.assessmentId)} actionPending={statusMutation.isPending} />}
   </article>
 }
 
@@ -271,7 +271,7 @@ export function RecentAnalysisModal({ item, portfolioId, isResolved = false, onC
 }
 
 const newsImportanceColors = new Map([
-  ['Critical', 'text-rose-700'],
+  ['Critical', 'text-red-700'],
   ['Relevant', 'text-amber-700'],
   ['Informative', 'text-sky-700'],
   ['NoAction', 'text-slate-500'],
@@ -341,7 +341,7 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
           ? <button key={item.assessmentId} type="button" onClick={() => setSelectedItem(item)} className={`${rowClass} transition hover:bg-stone-50`}>{content}</button>
           : <div key={item.assessmentId} className={rowClass}>{content}</div>
       })}
-    </div>}{hasMore && <button type="button" disabled={news.isFetchingNextPage} onClick={() => void news.fetchNextPage()} className="dashboard-show-more mt-4 inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-900 hover:underline focus-visible:underline"><span className="text-[11px] leading-none">Mostrar mais</span> <FontAwesomeIcon icon={faArrowDown} className="text-[0.55rem]" /></button>}{news.isError && <p role="alert" className="mt-2 text-sm text-rose-700">Não foi possível carregar mais notícias. Tente novamente.</p>}{selectedItem && <RecentAnalysisModal item={selectedItem} portfolioId={portfolioId} showRadarDetails={false} onClose={() => setSelectedItem(null)} />}
+    </div>}{hasMore && <button type="button" disabled={news.isFetchingNextPage} onClick={() => void news.fetchNextPage()} className="mt-4 inline-flex cursor-pointer items-center gap-1.5 font-semibold text-sky-700 hover:text-sky-900 hover:underline focus-visible:underline"><span className="text-[11px] leading-none">Mostrar mais</span> <FontAwesomeIcon icon={faArrowDown} className="text-[0.55rem]" /></button>}{news.isError && <p role="alert" className="mt-2 text-sm text-rose-700">Não foi possível carregar mais notícias. Tente novamente.</p>}{selectedItem && <RecentAnalysisModal item={selectedItem} portfolioId={portfolioId} showRadarDetails={false} onClose={() => setSelectedItem(null)} />}
   </article>
 }
 
