@@ -124,6 +124,98 @@ public sealed class DashboardRegressionTests
         Assert.Equal(8, await db.DocumentAnalyses.CountAsync(ct));
     }
 
+    [Fact]
+    public async Task News_paginates_periodic_report_groups_and_preserves_each_document()
+    {
+        var options = new DbContextOptionsBuilder<PrumoDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new PrumoDbContext(options);
+        var portfolio = new Portfolio("Carteira de FIIs");
+        var asset = new Asset("TRXF11", "TRX", AssetType.Fii, null);
+        var otherAsset = new Asset("BTLG11", "BTG Logística", AssetType.Fii, null);
+        foreach (var fund in new[] { asset, otherAsset })
+            portfolio.Positions.Add(new PortfolioPosition(portfolio.Id, fund.Id, 10m, 10m, 10m));
+        db.AddRange(portfolio, asset, otherAsset);
+        var publication = new DateTimeOffset(2026, 12, 3, 18, 0, 0, TimeSpan.Zero);
+
+        Document AddReport(Asset fund, DocumentType type, DateTimeOffset date, string summary)
+        {
+            var id = Guid.NewGuid().ToString();
+            var document = new Document(fund.Id, type, date, "CVM/FNET", id, $"https://example.test/{id}", id);
+            var job = new ProcessingJob(document.Id, ProcessingJobType.AnalyzeDocument, date);
+            var analysis = new DocumentAnalysis(job.Id, document.Id, "test", "test", AnalysisImportance.Informative,
+                AnalysisClassification.Other, false, SuggestedAction.NoAction, summary, "Impacto", "Carteira", [fund.Ticker], 1m, "{}");
+            db.AddRange(document, job, analysis);
+            return document;
+        }
+
+        var monthly = Enumerable.Range(0, 6).Select(i => AddReport(asset, DocumentType.MonthlyReport,
+            publication.AddMinutes(-i), $"Informe da competência {9 - i}/2026")).ToArray();
+        var quarterly = AddReport(asset, DocumentType.QuarterlyReport, publication.AddHours(1), "Informe do segundo trimestre");
+        var earlierQuarterly = AddReport(asset, DocumentType.QuarterlyReport, publication.AddHours(-2), "Informe do primeiro trimestre");
+        var communication = AddReport(asset, DocumentType.Communication, publication.AddHours(-3), "Comunicado");
+        var otherFund = AddReport(otherAsset, DocumentType.MonthlyReport, publication.AddHours(-4), "Informe de outro fundo");
+        var previousDay = AddReport(asset, DocumentType.MonthlyReport, publication.AddDays(-1), "Informe publicado na véspera");
+        var ct = TestContext.Current.CancellationToken;
+        await db.SaveChangesAsync(ct);
+        var controller = new PortfoliosController(db);
+
+        async Task<PaginatedResponse<DashboardAssessment>> Page(int page) => Assert.IsType<PaginatedResponse<DashboardAssessment>>(
+            Assert.IsType<OkObjectResult>((await controller.GetNews(portfolio.Id, page, 1, ct)).Result).Value);
+
+        var first = await Page(1);
+        var second = await Page(2);
+        var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(
+            (await controller.GetDashboard(portfolio.Id, cancellationToken: ct)).Result).Value);
+        Assert.Equal(5, first.TotalItems);
+        Assert.Equal(5, first.TotalPages);
+        Assert.Equal(DocumentType.QuarterlyReport, first.Items[0].DocumentType);
+        Assert.Equal(new Guid?[] { quarterly.Id, earlierQuarterly.Id }, first.Items[0].GroupedDocuments!.Select(item => item.DocumentId));
+        Assert.Equal(DocumentType.MonthlyReport, second.Items[0].DocumentType);
+        Assert.Equal(monthly.Select(document => (Guid?)document.Id), second.Items[0].GroupedDocuments!.Select(item => item.DocumentId));
+        Assert.Equal(6, second.Items[0].GroupedDocuments!.Select(item => item.EventSummary).Distinct().Count());
+        Assert.Equal(first.TotalItems, dashboard.RecentUpdatesTotalItems);
+        Assert.Equal(new Guid?[] { quarterly.Id, monthly[0].Id, communication.Id, otherFund.Id, previousDay.Id },
+            dashboard.RecentUpdates!.Select(item => item.DocumentId));
+        Assert.All(dashboard.RecentUpdates!.Skip(2), item => Assert.Null(item.GroupedDocuments));
+    }
+
+    [Fact]
+    public async Task News_flags_official_fii_distribution_notices_from_source_metadata()
+    {
+        var options = new DbContextOptionsBuilder<PrumoDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new PrumoDbContext(options);
+        var portfolio = new Portfolio("Carteira de FIIs");
+        var asset = new Asset("HGBS11", "Hedge Brasil Shopping", AssetType.Fii, null);
+        portfolio.Positions.Add(new PortfolioPosition(portfolio.Id, asset.Id, 10m, 10m, 10m));
+        db.AddRange(portfolio, asset);
+        var publication = new DateTimeOffset(2026, 11, 30, 18, 0, 0, TimeSpan.Zero);
+
+        void AddPublication(DocumentType documentType, string sourceId, string category, string type, AnalysisClassification classification)
+        {
+            var document = new Document(asset.Id, documentType, publication, "CVM/FNET", sourceId,
+                $"https://fnet.bmfbovespa.com.br/fnet/publico/exibirDocumento?id={sourceId}", sourceId,
+                sourceCategory: category, sourceType: type);
+            var job = new ProcessingJob(document.Id, ProcessingJobType.AnalyzeDocument, publication);
+            var analysis = new DocumentAnalysis(job.Id, document.Id, "test", "test", AnalysisImportance.Informative,
+                classification, false, SuggestedAction.NoAction, "Pagamento de R$ 0,17 por cota", "Impacto", "Carteira", [asset.Ticker], 1m, "{}");
+            db.AddRange(document, job, analysis);
+        }
+
+        AddPublication(DocumentType.Communication, "1397388", "Aviso aos Cotistas", "Rendimentos e Amortizações", AnalysisClassification.Other);
+        AddPublication(DocumentType.ManagementReport, "report", "Relatórios", "Relatório Gerencial", AnalysisClassification.Distribution);
+        var ct = TestContext.Current.CancellationToken;
+        await db.SaveChangesAsync(ct);
+        var controller = new PortfoliosController(db);
+        var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(
+            (await controller.GetDashboard(portfolio.Id, cancellationToken: ct)).Result).Value);
+        var page = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(
+            (await controller.GetNews(portfolio.Id, cancellationToken: ct)).Result).Value);
+
+        var noticeId = await db.Documents.Where(document => document.SourceIdentifier == "1397388").Select(document => document.Id).SingleAsync(ct);
+        Assert.Equal(noticeId, Assert.Single(dashboard.RecentUpdates!, item => item.IsDistributionNotice).DocumentId);
+        Assert.Equal(noticeId, Assert.Single(page.Items, item => item.IsDistributionNotice).DocumentId);
+    }
+
     private static PortfolioAssessment CreateAssessment(Guid portfolioId, InvestmentEvent investmentEvent, string version)
     {
         var assessment = new PortfolioAssessment(portfolioId, investmentEvent.Id, AttentionPriority.Low, ActionRequirement.None, CapitalDecisionImpact.None, AssessmentStatus.Detected, AssessmentUserState.Unread, "Resumo", "Motivo", "Nenhuma ação necessária", IntelligenceConfidence.Medium, null, version, "snapshot-antigo", investmentEvent.Version);

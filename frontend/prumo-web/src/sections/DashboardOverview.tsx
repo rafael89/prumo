@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faArrowDown, faArrowRight, faArrowUpRightFromSquare, faCircleCheck, faCircleExclamation, faCircleInfo, faClock, faTriangleExclamation, faRotate, faXmark } from '@fortawesome/free-solid-svg-icons'
+import { faArrowDown, faArrowRight, faArrowUpRightFromSquare, faChevronDown, faCircleCheck, faCircleExclamation, faCircleInfo, faClock, faDollarSign, faTriangleExclamation, faRotate, faXmark } from '@fortawesome/free-solid-svg-icons'
 
 import { apiBaseUrl, sendJson } from '../api/client'
 import { analysisTone, importanceLabels, newsPreview } from '../utils/documentAnalysis'
@@ -66,6 +66,12 @@ type RecentDocument = {
   sourceType: string | null
 }
 
+type DashboardNews = DashboardAssessment & {
+  documentType?: number | null
+  groupedDocuments?: DashboardAssessment[] | null
+  isDistributionNotice?: boolean
+}
+
 const documentTypeLabels = ['Fato relevante', 'Comunicado', 'Relatório gerencial', 'Informe mensal', 'Informe trimestral', 'Outro']
 
 function documentTypeLabel(document: RecentDocument) {
@@ -100,7 +106,7 @@ export type Dashboard = {
     mainDeviation: { assetClass: number; currentPercentage: number; targetPercentage: number; deviationPercentagePoints: number } | null
   }
   recentUpdatesTotalItems?: number
-  recentUpdates?: DashboardAssessment[]
+  recentUpdates?: DashboardNews[]
 }
 
 export type DashboardGuidance = {
@@ -279,8 +285,8 @@ function NewsTicker({ asset, importance = '' }: { asset: string; importance?: st
   </span>
 }
 
-function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { items: DashboardAssessment[]; totalItems: number; portfolioId: string }) {
-  type NewsPage = { items: DashboardAssessment[]; page: number; totalPages: number }
+function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { items: DashboardNews[]; totalItems: number; portfolioId: string }) {
+  type NewsPage = { items: DashboardNews[]; page: number; totalPages: number }
   const news = useInfiniteQuery({
     queryKey: ['dashboard', portfolioId, 'news', initialItems.map(item => item.assessmentId).join(',')],
     initialPageParam: 2,
@@ -300,11 +306,37 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
     {items.length === 0 ? <p className="mt-5 rounded-2xl bg-stone-50 p-5 text-sm text-slate-500">Nenhum documento recente para consultar.</p> : <div className="mt-4 divide-y divide-slate-100">
       {items.map(item => {
         const date = formatRelativeDate(item.occurredAt)
+        const rowClass = 'flex w-full min-w-0 items-center gap-2 py-3 text-left first:pt-0'
+        const documents = item.groupedDocuments
+        if (documents && documents.length > 1) {
+          const reportLabel = item.documentType === 4 ? 'informes trimestrais' : 'informes mensais'
+          return <details key={item.assessmentId} className="group pt-3 first:pt-0">
+            <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 pb-3 text-left transition hover:bg-stone-50 [&::-webkit-details-marker]:hidden">
+              <span className="min-w-0 flex-1 text-sm font-semibold leading-5 text-slate-950">
+                <NewsTicker asset={item.asset} importance={item.documentImportance} />{documents.length} {reportLabel} publicados
+              </span>
+              <span className="shrink-0 text-xs text-slate-500">{date}</span>
+              <FontAwesomeIcon icon={faChevronDown} aria-hidden="true" className="shrink-0 text-xs text-slate-500 transition-transform group-open:rotate-180" />
+            </summary>
+            <ul className="mb-3 ml-2 space-y-1 border-l border-slate-200 pl-3">
+              {documents.map(document => <li key={document.documentId ?? document.assessmentId}>
+                <button type="button" onClick={() => setSelectedItem(document)} className="w-full rounded-lg px-2 py-2 text-left text-sm leading-5 text-slate-700 transition hover:bg-stone-50">
+                  {newsPreview(document.eventSummary)}
+                </button>
+              </li>)}
+            </ul>
+          </details>
+        }
         const content = <>
-          <span className="min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 text-slate-950 sm:line-clamp-1"><NewsTicker asset={item.asset} importance={item.documentImportance} />{newsPreview(item.eventSummary)}</span>
+          <span className={`min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 sm:line-clamp-1 ${item.isDistributionNotice ? 'text-emerald-700' : 'text-slate-950'}`}>
+            {item.isDistributionNotice ? <span className="mr-2" title="Rendimentos e amortizações">
+              <FontAwesomeIcon icon={faDollarSign} aria-hidden="true" className="mr-1.5" />
+              <span className="sr-only">Rendimentos e amortizações. </span>{item.asset}
+            </span> : <NewsTicker asset={item.asset} importance={item.documentImportance} />}
+            {newsPreview(item.eventSummary)}
+          </span>
           {date && <span className="shrink-0 text-xs text-slate-500">{date}</span>}
         </>
-        const rowClass = 'flex w-full min-w-0 items-center gap-2 py-3 text-left first:pt-0'
         return item.documentId
           ? <button key={item.assessmentId} type="button" onClick={() => setSelectedItem(item)} className={`${rowClass} transition hover:bg-stone-50`}>{content}</button>
           : <div key={item.assessmentId} className={rowClass}>{content}</div>

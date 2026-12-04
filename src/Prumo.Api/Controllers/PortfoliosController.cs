@@ -6,6 +6,7 @@ using Prumo.Domain.Rules;
 using Prumo.Application.Portfolio;
 using Prumo.Application.Radar;
 using Prumo.Application.Abstractions;
+using Prumo.Application.Documents;
 using Prumo.Application.Intelligence;
 using Prumo.Api.Services;
 using Prumo.Infrastructure.Persistence;
@@ -132,8 +133,8 @@ public sealed class PortfoliosController : ControllerBase
             .ThenByDescending(a => a.AttentionPriority).ThenByDescending(a => a.InvestmentEvent!.OccurredAt)
             .ThenByDescending(a => a.GeneratedAt).ThenByDescending(a => a.Id).ToList();
         var portfolioAssetIds = allPositions.Select(position => position.AssetId).ToHashSet();
-        var (analyzedDocuments, recentTotal, headlines) = await ReadNewsAsync(portfolioAssetIds, 1, 5, cancellationToken);
-        var newsIds = analyzedDocuments.Select(x => x.Id).ToHashSet();
+        var (newsGroups, recentTotal, headlines) = await ReadNewsAsync(portfolioAssetIds, 1, 5, cancellationToken);
+        var newsIds = newsGroups.SelectMany(group => group).Select(x => x.Id).ToHashSet();
         var requiredCards = attentionRows.Select(x => Card(x.InvestmentEvent!))
             .Concat(rows.Where(x => newsIds.Contains(x.Event.DocumentAnalysisId)).Select(x => x.CardId)).ToHashSet();
         var detailIds = rows.Where(x => requiredCards.Contains(x.CardId)).Select(x => x.Assessment.Id).ToArray();
@@ -143,7 +144,7 @@ public sealed class PortfoliosController : ControllerBase
         var detailsById = details.ToDictionary(x => x.Id);
         var eventsByDocument = details.GroupBy(x => Card(x.InvestmentEvent!)).ToDictionary(g => g.Key, BuildDashboardEvents);
         var attention = attentionRows.Select(a => CreateDashboardAssessment(detailsById[a.Id], eventsByDocument.GetValueOrDefault(Card(a.InvestmentEvent!)))).ToList();
-        var recent = BuildNews(analyzedDocuments, details, headlines);
+        var recent = BuildNews(newsGroups, details, headlines);
         var primaryNeed = health.CapitalNeeds.OrderBy(x => x.PriorityOrder).FirstOrDefault();
         return Ok(new DashboardResponse(
             portfolio.Id,
@@ -163,8 +164,8 @@ public sealed class PortfoliosController : ControllerBase
         var portfolio = await dbContext.Portfolios.AsNoTracking().Include(p => p.Positions).ThenInclude(p => p.Asset).SingleOrDefaultAsync(p => p.Id == portfolioId, cancellationToken);
         if (portfolio is null) return NotFound();
         var ids = portfolio.Positions.Select(x => x.AssetId).ToHashSet();
-        var (analyses, total, headlines) = await ReadNewsAsync(ids, page, pageSize, cancellationToken);
-        var analysisIds = analyses.Select(x => x.Id).ToArray();
+        var (newsGroups, total, headlines) = await ReadNewsAsync(ids, page, pageSize, cancellationToken);
+        var analysisIds = newsGroups.SelectMany(group => group).Select(x => x.Id).ToArray();
         var assessments = await dbContext.PortfolioAssessments.AsNoTracking().AsSplitQuery()
             .Include(a => a.InvestmentEvent!).ThenInclude(e => e.AffectedAssets)
             .Include(a => a.InvestmentEvent!).ThenInclude(e => e.Evidence)
@@ -173,10 +174,10 @@ public sealed class PortfoliosController : ControllerBase
         PortfolioCalculator.RecalculateWeights(portfolio.Positions);
         var targets = await dbContext.TargetAllocations.AsNoTracking().Where(x => x.PortfolioId == portfolioId).ToListAsync(cancellationToken);
         var refreshed = await currentAssessmentService.EnsureFreshAsync(portfolio, targets, assessments, cancellationToken);
-        return Ok(new Prumo.Api.Models.PaginatedResponse<DashboardAssessment>(BuildNews(analyses, refreshed, headlines), page, pageSize, total, (int)Math.Ceiling(total / (double)pageSize)));
+        return Ok(new Prumo.Api.Models.PaginatedResponse<DashboardAssessment>(BuildNews(newsGroups, refreshed, headlines), page, pageSize, total, (int)Math.Ceiling(total / (double)pageSize)));
     }
 
-    private async Task<(List<DocumentAnalysis> Analyses, int Total, IReadOnlyDictionary<Guid, string> Headlines)> ReadNewsAsync(
+    private async Task<(List<DocumentAnalysis[]> Groups, int Total, IReadOnlyDictionary<Guid, string> Headlines)> ReadNewsAsync(
         HashSet<Guid> assetIds, int page, int pageSize, CancellationToken cancellationToken)
     {
         var query = dbContext.DocumentAnalyses.AsNoTracking()
@@ -200,26 +201,60 @@ public sealed class PortfoliosController : ControllerBase
             .ToListAsync(cancellationToken);
         var (duplicates, headlines) = GovernanceNewsDeduplication.Group(candidates);
         var visible = ordered.Where(a => !duplicates.Contains(a.Id));
-        var total = await visible.CountAsync(cancellationToken);
-        var analyses = await visible.Skip((page - 1) * pageSize).Take(pageSize)
+        var periodicReports = await visible
+            .Where(a => a.Document!.DocumentType == DocumentType.MonthlyReport || a.Document.DocumentType == DocumentType.QuarterlyReport)
+            .Select(a => new { a.Id, a.Document!.AssetId, a.Document.DocumentType, a.Document.PublishedAt })
+            .ToListAsync(cancellationToken);
+        var reportGroups = periodicReports
+            .GroupBy(a => (a.AssetId, a.DocumentType, a.PublishedAt.Date))
+            .Where(group => group.Count() > 1)
+            .ToDictionary(group => group.First().Id, group => group.Select(a => a.Id).ToArray());
+        var groupedMemberIds = reportGroups.Values.SelectMany(group => group.Skip(1)).ToArray();
+        var newsRows = visible.Where(a => !groupedMemberIds.Contains(a.Id));
+        var total = await newsRows.CountAsync(cancellationToken);
+        var pageIds = await newsRows.Skip((page - 1) * pageSize).Take(pageSize).Select(a => a.Id).ToListAsync(cancellationToken);
+        var pageGroups = pageIds.Select(id => reportGroups.GetValueOrDefault(id) ?? new[] { id }).ToList();
+        var analysisIds = pageGroups.SelectMany(group => group).ToArray();
+        var analyses = await dbContext.DocumentAnalyses.AsNoTracking().Where(a => analysisIds.Contains(a.Id))
             .Include(a => a.Document!).ThenInclude(d => d.Asset).ToListAsync(cancellationToken);
-        return (analyses, total, headlines);
+        var analysesById = analyses.ToDictionary(a => a.Id);
+        return (pageGroups.Select(group => group.Where(analysesById.ContainsKey).Select(id => analysesById[id]).ToArray())
+            .Where(group => group.Length > 0).ToList(), total, headlines);
     }
 
-    private static List<DashboardAssessment> BuildNews(IReadOnlyList<DocumentAnalysis> analyses, IReadOnlyList<PortfolioAssessment> assessments,
+    private static List<DashboardAssessment> BuildNews(IReadOnlyList<DocumentAnalysis[]> groups, IReadOnlyList<PortfolioAssessment> assessments,
         IReadOnlyDictionary<Guid, string> headlines)
     {
         var byAnalysis = assessments.Where(a => a.InvestmentEvent is not null).GroupBy(a => RadarEventPolicy.CardId(a.InvestmentEvent!))
             .Select(RadarAssessmentSelector.SelectRepresentative).GroupBy(a => a.InvestmentEvent!.DocumentAnalysisId)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.GeneratedAt).ThenByDescending(a => a.Id).First());
         var events = assessments.Where(a => a.InvestmentEvent is not null).GroupBy(a => RadarEventPolicy.CardId(a.InvestmentEvent!)).ToDictionary(g => g.Key, BuildDashboardEvents);
-        return analyses.Select(a =>
+        DashboardAssessment BuildDocument(DocumentAnalysis a)
         {
             var news = byAnalysis.TryGetValue(a.Id, out var assessment)
                 ? CreateDashboardAssessment(assessment, events.GetValueOrDefault(RadarEventPolicy.CardId(assessment.InvestmentEvent!)))
                     with { DocumentId = a.DocumentId, DocumentImportance = a.Importance.ToString() }
                 : CreateDashboardDocument(a);
-            return news with { EventSummary = headlines.GetValueOrDefault(a.Id, a.Summary) };
+            return news with
+            {
+                EventSummary = headlines.GetValueOrDefault(a.Id, a.Summary),
+                IsDistributionNotice = FiiDistributionNoticeParser.IsNotice(a.Document?.SourceCategory, a.Document?.SourceType)
+            };
+        }
+
+        return groups.Select(group =>
+        {
+            var first = BuildDocument(group[0]);
+            if (group.Length == 1) return first;
+
+            return first with
+            {
+                Asset = group[0].Document!.Asset!.Ticker,
+                OccurredAt = group[0].Document!.PublishedAt,
+                DocumentImportance = group.Min(a => a.Importance).ToString(),
+                DocumentType = group[0].Document!.DocumentType,
+                GroupedDocuments = new[] { first }.Concat(group.Skip(1).Select(BuildDocument)).ToArray()
+            };
         }).ToList();
     }
 
@@ -478,7 +513,7 @@ public enum DashboardState { Ready, FirstUse, Processing, StrategyNotConfigured 
 public enum ContributionPreviewStatus { Available, NotConfigured, NoNeeds, EmptyPortfolio }
 public sealed record PortfolioOverview(Guid PortfolioId, string PortfolioName, decimal CurrentValue, string HealthStatus, string HealthSummary, string? MainDeviationSummary, DateTimeOffset? LastPortfolioUpdate);
 public sealed record ContributionPreview(ContributionPreviewStatus Status, AssetClass? PrimaryCapitalNeed, string Summary);
-public sealed record DashboardAssessment(Guid AssessmentId, Guid InvestmentEventId, Guid? DocumentId, string Asset, string EventSummary, string WhyItMatters, string SuggestedBehavior, DateTimeOffset? OccurredAt, AttentionPriority AttentionPriority, ActionRequirement ActionRequirement, CapitalDecisionImpact CapitalDecisionImpact, AssessmentStatus Status, string DocumentImportance = "Unknown", bool HasRadarAssessment = true, IReadOnlyList<RadarEventDto>? Events = null);
+public sealed record DashboardAssessment(Guid AssessmentId, Guid InvestmentEventId, Guid? DocumentId, string Asset, string EventSummary, string WhyItMatters, string SuggestedBehavior, DateTimeOffset? OccurredAt, AttentionPriority AttentionPriority, ActionRequirement ActionRequirement, CapitalDecisionImpact CapitalDecisionImpact, AssessmentStatus Status, string DocumentImportance = "Unknown", bool HasRadarAssessment = true, IReadOnlyList<RadarEventDto>? Events = null, DocumentType? DocumentType = null, IReadOnlyList<DashboardAssessment>? GroupedDocuments = null, bool IsDistributionNotice = false);
 public sealed record PortfolioHealthSummary(string Status, string Summary, IReadOnlyList<AllocationDeviation> AllocationDeviations, MainDeviation? MainDeviation);
 public sealed record DashboardResponse(Guid Id, string Name, decimal TotalValue, int PositionCount, IReadOnlyList<PositionResponse> Positions, int Page = 1, int PageSize = 10, int TotalItems = 0, int TotalPages = 0, DashboardState State = DashboardState.Ready, PortfolioOverview? PortfolioOverview = null, IReadOnlyList<DashboardAssessment>? AttentionNow = null, ContributionPreview? ContributionPreview = null, PortfolioHealthSummary? PortfolioHealthSummary = null, IReadOnlyList<DashboardAssessment>? RecentUpdates = null, DateTimeOffset? GeneratedAt = null, int RecentUpdatesTotalItems = 0);
 public sealed record PositionResponse(Guid Id, Guid AssetId, AssetClass AssetClass, string Ticker, string Name, AssetType AssetType, string? Sector, decimal Quantity, decimal AveragePrice, decimal? CurrentPrice, decimal? CurrentValue, decimal PortfolioWeight, ExposureMetadataResponse? Exposure = null);

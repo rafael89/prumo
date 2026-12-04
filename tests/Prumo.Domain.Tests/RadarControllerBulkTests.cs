@@ -69,6 +69,46 @@ public sealed class RadarControllerBulkTests
     }
 
     [Fact]
+    public async Task Repeated_fii_meeting_in_two_report_versions_shares_one_radar_card()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = new PrumoDbContext(new DbContextOptionsBuilder<PrumoDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var portfolio = new Portfolio("Carteira teste");
+        var asset = new Asset("BTLG11", "BTG Pactual Logística", AssetType.Fii, null);
+        portfolio.Positions.Add(new PortfolioPosition(portfolio.Id, asset.Id, 10m, 10m, 10m));
+        db.AddRange(portfolio, asset);
+        const string firstSummary = "Convocação de Assembleia Geral Extraordinária (Carta Consulta) para deliberar sobre a modernização do regulamento e nova aquisição de ativos, com votação até 28/12/2026.";
+        var first = AddDocumentAssessment(db, portfolio, asset, ActionRequirement.Review, AssessmentStatus.Closed, firstSummary);
+        var second = AddDocumentAssessment(db, portfolio, asset, ActionRequirement.Review, AssessmentStatus.Closed,
+            "Convocação de Assembleia Geral Extraordinária para deliberar sobre a modernização do regulamento e a aprovação de nova aquisição de ativos, com prazo de votação até 28/12/2026.");
+        var differentDeadline = AddDocumentAssessment(db, portfolio, asset, ActionRequirement.Review, AssessmentStatus.Closed,
+            firstSummary.Replace("28/12/2026", "29/12/2026"));
+        var differentAgenda = AddDocumentAssessment(db, portfolio, asset, ActionRequirement.Review, AssessmentStatus.Closed,
+            firstSummary.Replace("aquisição de ativos", "venda de ativos"));
+        await db.SaveChangesAsync(ct);
+        var controller = new RadarController(db);
+
+        var response = Assert.IsType<RadarResponse>(Assert.IsType<OkObjectResult>(
+            (await controller.Get(portfolio.Id, null, null, null, ct: ct)).Result).Value);
+        Assert.Equal(3, response.TotalItems);
+        var card = Assert.Single(response.RecentUpdates, item => item.Evidence.Select(x => x.DocumentId).Distinct().Count() == 2);
+        Assert.Equal(2, card.Events!.Count);
+
+        await controller.SetStatus(card.AssessmentId, portfolio.Id, new("Active"), ct);
+        Assert.Equal(AssessmentStatus.Active, first.Status);
+        Assert.Equal(AssessmentStatus.Active, second.Status);
+        Assert.Equal(AssessmentStatus.Closed, differentDeadline.Status);
+        Assert.Equal(AssessmentStatus.Closed, differentAgenda.Status);
+        var active = Assert.IsType<RadarResponse>(Assert.IsType<OkObjectResult>(
+            (await controller.Get(portfolio.Id, null, null, true, notificationPending: true, ct: ct)).Result).Value);
+        Assert.Single(active.AttentionNow);
+        var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(
+            (await new PortfoliosController(db).GetDashboard(portfolio.Id, cancellationToken: ct)).Result).Value);
+        Assert.Single(dashboard.AttentionNow!);
+    }
+
+    [Fact]
     public async Task Structured_events_share_one_document_card_and_its_actions()
     {
         var ct = TestContext.Current.CancellationToken;
