@@ -133,7 +133,7 @@ public sealed class PortfoliosController : ControllerBase
             .ThenByDescending(a => a.AttentionPriority).ThenByDescending(a => a.InvestmentEvent!.OccurredAt)
             .ThenByDescending(a => a.GeneratedAt).ThenByDescending(a => a.Id).ToList();
         var portfolioAssetIds = allPositions.Select(position => position.AssetId).ToHashSet();
-        var (newsGroups, recentTotal, headlines) = await ReadNewsAsync(portfolioAssetIds, 1, 5, cancellationToken);
+        var (newsGroups, recentTotal, headlines) = await ReadNewsAsync(portfolioAssetIds, 0, 5, cancellationToken);
         var newsIds = newsGroups.SelectMany(group => group).Select(x => x.Id).ToHashSet();
         var requiredCards = attentionRows.Select(x => Card(x.InvestmentEvent!))
             .Concat(rows.Where(x => newsIds.Contains(x.Event.DocumentAnalysisId)).Select(x => x.CardId)).ToHashSet();
@@ -158,13 +158,15 @@ public sealed class PortfoliosController : ControllerBase
     }
 
     [HttpGet("{portfolioId:guid}/news")]
-    public async Task<ActionResult<Prumo.Api.Models.PaginatedResponse<DashboardAssessment>>> GetNews(Guid portfolioId, [FromQuery] int page = 1, [FromQuery] int pageSize = 5, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<Prumo.Api.Models.PaginatedResponse<DashboardAssessment>>> GetNews(Guid portfolioId, [FromQuery] int page = 1, [FromQuery] int pageSize = 5, CancellationToken cancellationToken = default, [FromQuery] int initialOffset = 0)
     {
         page = Math.Max(1, page); pageSize = Math.Clamp(pageSize, 1, 100);
+        initialOffset = Math.Max(0, initialOffset);
         var portfolio = await dbContext.Portfolios.AsNoTracking().Include(p => p.Positions).ThenInclude(p => p.Asset).SingleOrDefaultAsync(p => p.Id == portfolioId, cancellationToken);
         if (portfolio is null) return NotFound();
         var ids = portfolio.Positions.Select(x => x.AssetId).ToHashSet();
-        var (newsGroups, total, headlines) = await ReadNewsAsync(ids, page, pageSize, cancellationToken);
+        var offset = initialOffset + (long)(page - 1) * pageSize;
+        var (newsGroups, total, headlines) = await ReadNewsAsync(ids, offset, pageSize, cancellationToken);
         var analysisIds = newsGroups.SelectMany(group => group).Select(x => x.Id).ToArray();
         var assessments = await dbContext.PortfolioAssessments.AsNoTracking().AsSplitQuery()
             .Include(a => a.InvestmentEvent!).ThenInclude(e => e.AffectedAssets)
@@ -174,11 +176,12 @@ public sealed class PortfoliosController : ControllerBase
         PortfolioCalculator.RecalculateWeights(portfolio.Positions);
         var targets = await dbContext.TargetAllocations.AsNoTracking().Where(x => x.PortfolioId == portfolioId).ToListAsync(cancellationToken);
         var refreshed = await currentAssessmentService.EnsureFreshAsync(portfolio, targets, assessments, cancellationToken);
-        return Ok(new Prumo.Api.Models.PaginatedResponse<DashboardAssessment>(BuildNews(newsGroups, refreshed, headlines), page, pageSize, total, (int)Math.Ceiling(total / (double)pageSize)));
+        var remainingTotal = Math.Max(0, total - initialOffset);
+        return Ok(new Prumo.Api.Models.PaginatedResponse<DashboardAssessment>(BuildNews(newsGroups, refreshed, headlines), page, pageSize, remainingTotal, (int)Math.Ceiling(remainingTotal / (double)pageSize)));
     }
 
     private async Task<(List<DocumentAnalysis[]> Groups, int Total, IReadOnlyDictionary<Guid, string> Headlines)> ReadNewsAsync(
-        HashSet<Guid> assetIds, int page, int pageSize, CancellationToken cancellationToken)
+        HashSet<Guid> assetIds, long offset, int pageSize, CancellationToken cancellationToken)
     {
         var query = dbContext.DocumentAnalyses.AsNoTracking()
             .Where(a => assetIds.Contains(a.Document!.AssetId) && a.Document.DuplicateOfDocumentId == null)
@@ -217,7 +220,7 @@ public sealed class PortfoliosController : ControllerBase
         var groupedMemberIds = reportGroups.Values.SelectMany(group => group.Skip(1)).ToArray();
         var newsRows = visible.Where(a => !groupedMemberIds.Contains(a.Id));
         var total = await newsRows.CountAsync(cancellationToken);
-        var pageIds = await newsRows.Skip((page - 1) * pageSize).Take(pageSize).Select(a => a.Id).ToListAsync(cancellationToken);
+        var pageIds = await newsRows.Skip((int)Math.Min(offset, total)).Take(pageSize).Select(a => a.Id).ToListAsync(cancellationToken);
         var pageGroups = pageIds.Select(id => reportGroups.GetValueOrDefault(id) ?? new[] { id }).ToList();
         var analysisIds = pageGroups.SelectMany(group => group).ToArray();
         var analyses = await dbContext.DocumentAnalyses.AsNoTracking().Where(a => analysisIds.Contains(a.Id))

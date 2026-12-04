@@ -1,4 +1,4 @@
-[data-theme='dark'] { color-scheme: dark; background: #0f172a; color: #e2e8f0; }
+[data-theme='dark'] { color-scheme: dark; background: #0f172a; color: #e2e8f0; --prumo-emerald-700: #6ee7b7; }
 [data-theme='dark'] body { background: #0f172a; color: #e2e8f0; }
 [data-theme='dark'] .bg-stone-50,
 [data-theme='dark'] .bg-stone-50\/95 { background-color: #0f172a; }
@@ -44,7 +44,7 @@
 [data-theme='dark'] .text-emerald-950,
 [data-theme='dark'] .text-emerald-900,
 [data-theme='dark'] .text-emerald-800 { color: #a7f3d0; }
-[data-theme='dark'] .text-emerald-700 { color: #6ee7b7; }
+[data-theme='dark'] .text-emerald-700 { color: var(--prumo-emerald-700); }
 [data-theme='dark'] .bg-sky-50 { background-color: #082f49; }
 [data-theme='dark'] .text-sky-900,
 [data-theme='dark'] .text-sky-700 { color: #7dd3fc; }

@@ -223,4 +223,5 @@
 .level-medium { --level-color: #fbbf24; }
 .level-informative { --level-color: #38bdf8; }
 .level-low { --level-color: #94a3b8; }
+.level-distribution { --level-color: var(--prumo-emerald-700, var(--color-emerald-700)); }
 .radar-priority-icon { color: var(--level-color); }

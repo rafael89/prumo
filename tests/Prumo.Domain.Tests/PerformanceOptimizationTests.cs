@@ -103,23 +103,31 @@ public sealed class PerformanceOptimizationTests
         portfolio.Positions.Add(new(portfolio.Id, asset.Id, 10, 10, 10));
         db.AddRange(portfolio, asset);
         var eventDetails = new RadarEventDetails(Importance: nameof(AnalysisImportance.Critical));
-        for (var i = 0; i < 13; i++) AddAnalysis(db, portfolio, asset, new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(i), eventDetails);
+        for (var i = 0; i < 23; i++) AddAnalysis(db, portfolio, asset, new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(i), eventDetails);
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         var controller = new PortfoliosController(db);
         var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>((await controller.GetDashboard(portfolio.Id, cancellationToken: TestContext.Current.CancellationToken)).Result).Value);
-        Assert.Equal(13, dashboard.RecentUpdatesTotalItems);
+        Assert.Equal(23, dashboard.RecentUpdatesTotalItems);
         Assert.Equal(5, dashboard.RecentUpdates!.Count);
         var items = new List<DashboardAssessment>();
-        for (var page = 1; page <= 3; page++)
+        for (var page = 1; page <= 5; page++)
         {
             var result = await controller.GetNews(portfolio.Id, page, 5, TestContext.Current.CancellationToken);
             var response = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(result.Result).Value);
-            Assert.Equal(3, response.TotalPages);
+            Assert.Equal(5, response.TotalPages);
             items.AddRange(response.Items);
         }
-        Assert.Equal(13, items.Count);
-        Assert.Equal(13, items.Select(x => x.DocumentId).Distinct().Count());
+        Assert.Equal(23, items.Count);
+        Assert.Equal(23, items.Select(x => x.DocumentId).Distinct().Count());
         Assert.Equal(dashboard.RecentUpdates.Select(x => x.DocumentId), items.Take(5).Select(x => x.DocumentId));
+        for (var page = 1; page <= 2; page++)
+        {
+            var result = await controller.GetNews(portfolio.Id, page, 10, TestContext.Current.CancellationToken, initialOffset: dashboard.RecentUpdates.Count);
+            var response = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(18, response.TotalItems);
+            Assert.Equal(2, response.TotalPages);
+            Assert.Equal(items.Skip(5 + (page - 1) * 10).Take(10).Select(x => x.DocumentId), response.Items.Select(x => x.DocumentId));
+        }
         Assert.All(dashboard.RecentUpdates.Concat(items), item =>
         {
             Assert.True(item.HasRadarAssessment);

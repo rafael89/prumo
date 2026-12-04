@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Prumo.Domain.Enums;
 using Prumo.Domain.Entities;
+using Prumo.Application.Documents;
 using Prumo.Application.Radar;
 using Prumo.Application.Intelligence;
 using Prumo.Application.Portfolio;
@@ -351,7 +352,10 @@ public sealed record DocumentResponse(
     int Attempts = 0,
     DateTimeOffset? RetryAt = null,
     string? LastError = null,
-    Guid? DuplicateOfDocumentId = null);
+    Guid? DuplicateOfDocumentId = null)
+{
+    public bool IsDistributionNotice => FiiDistributionNoticeParser.IsNotice(SourceCategory, SourceType);
+}
 
 public sealed record ReprocessFailedDocumentsRequest(string? ErrorContains = null);
 public sealed record ReprocessFailedDocumentsResponse(int RequeuedCount);

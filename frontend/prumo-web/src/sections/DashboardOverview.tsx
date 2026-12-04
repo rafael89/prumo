@@ -41,6 +41,7 @@ export type DashboardAssessment = {
   documentImportance?: string
   events?: Array<{ investmentEventId: string; eventType: number; occurredAt: string | null; summary: string }>
   hasRadarAssessment?: boolean
+  isDistributionNotice?: boolean
 }
 
 type RecentDocumentAnalysis = {
@@ -64,12 +65,12 @@ type RecentDocument = {
   sourceUrl: string
   documentType: number
   sourceType: string | null
+  isDistributionNotice?: boolean
 }
 
 type DashboardNews = DashboardAssessment & {
   documentType?: number | null
   groupedDocuments?: DashboardAssessment[] | null
-  isDistributionNotice?: boolean
 }
 
 const documentTypeLabels = ['Fato relevante', 'Comunicado', 'Relatório gerencial', 'Informe mensal', 'Informe trimestral', 'Outro']
@@ -250,9 +251,12 @@ export function RecentAnalysisModal({ item, portfolioId, isResolved = false, onC
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onClose])
   const hasVisibleAction = canManageSituation() && ((!isResolved && Boolean(onResolve)) || (isResolved && Boolean(onReopen)))
+  const tone = item.isDistributionNotice || documentDetails.data?.isDistributionNotice
+    ? 'level-distribution'
+    : analysisTone(analysis.data?.importance ?? item.documentImportance ?? '')
 
   return <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-labelledby="recent-analysis-title" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-    <div className={`level-card flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7 ${analysisTone(analysis.data?.importance ?? item.documentImportance ?? '')}`}>
+    <div className={`level-card flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7 ${tone}`}>
       <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">Resultado da análise</p><div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><h2 id="recent-analysis-title" className="text-xl font-semibold text-slate-950">Análise de <span className="text-amber-700">{item.asset}</span></h2>{documentDetails.data?.sourceUrl && <a href={officialDocumentUrl(documentDetails.data.sourceUrl)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-normal text-slate-500 transition hover:text-amber-700"><span>{documentTypeLabel(documentDetails.data)}</span><FontAwesomeIcon icon={faArrowUpRightFromSquare} className="text-[10px]" /></a>}</div></div><button type="button" aria-label="Fechar análise" onClick={onClose} className="rounded-full p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><FontAwesomeIcon icon={faXmark} /></button></div>
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
       {markReadFailed && <p role="alert" className="mt-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-800">Não foi possível marcar o documento como lido. Feche e abra a análise para tentar novamente.</p>}
@@ -289,9 +293,9 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
   type NewsPage = { items: DashboardNews[]; page: number; totalPages: number }
   const news = useInfiniteQuery({
     queryKey: ['dashboard', portfolioId, 'news', initialItems.map(item => item.assessmentId).join(',')],
-    initialPageParam: 2,
+    initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
-      const response = await fetch(`${apiBaseUrl}/api/portfolios/${portfolioId}/news?page=${pageParam}&pageSize=5`)
+      const response = await fetch(`${apiBaseUrl}/api/portfolios/${portfolioId}/news?page=${pageParam}&pageSize=10&initialOffset=${initialItems.length}`)
       if (!response.ok) throw new Error('Não foi possível carregar as notícias.')
       return response.json() as Promise<NewsPage>
     },
