@@ -202,11 +202,16 @@ public sealed class PortfoliosController : ControllerBase
         var (duplicates, headlines) = GovernanceNewsDeduplication.Group(candidates);
         var visible = ordered.Where(a => !duplicates.Contains(a.Id));
         var periodicReports = await visible
-            .Where(a => a.Document!.DocumentType == DocumentType.MonthlyReport || a.Document.DocumentType == DocumentType.QuarterlyReport)
-            .Select(a => new { a.Id, a.Document!.AssetId, a.Document.DocumentType, a.Document.PublishedAt })
+            .Where(a => a.Document!.DocumentType == DocumentType.MonthlyReport
+                || a.Document.DocumentType == DocumentType.QuarterlyReport
+                || a.Document.DocumentType == DocumentType.Other
+                    && a.Document.SourceType != null && a.Document.SourceType.ToUpper().Contains("INFORME"))
+            .Select(a => new { a.Id, a.Document!.AssetId, a.Document.DocumentType, a.Document.SourceType, a.Document.PublishedAt })
             .ToListAsync(cancellationToken);
         var reportGroups = periodicReports
-            .GroupBy(a => (a.AssetId, a.DocumentType, a.PublishedAt.Date))
+            .Select(a => new { a.Id, a.AssetId, Type = ResolveNewsDocumentType(a.DocumentType, a.SourceType), a.PublishedAt })
+            .Where(a => a.Type is DocumentType.MonthlyReport or DocumentType.QuarterlyReport)
+            .GroupBy(a => (a.AssetId, a.Type, a.PublishedAt.Date))
             .Where(group => group.Count() > 1)
             .ToDictionary(group => group.First().Id, group => group.Select(a => a.Id).ToArray());
         var groupedMemberIds = reportGroups.Values.SelectMany(group => group.Skip(1)).ToArray();
@@ -221,6 +226,9 @@ public sealed class PortfoliosController : ControllerBase
         return (pageGroups.Select(group => group.Where(analysesById.ContainsKey).Select(id => analysesById[id]).ToArray())
             .Where(group => group.Length > 0).ToList(), total, headlines);
     }
+
+    private static DocumentType ResolveNewsDocumentType(DocumentType storedType, string? sourceType)
+        => storedType == DocumentType.Other ? DocumentClassificationPolicy.Map(null, sourceType, null) : storedType;
 
     private static List<DashboardAssessment> BuildNews(IReadOnlyList<DocumentAnalysis[]> groups, IReadOnlyList<PortfolioAssessment> assessments,
         IReadOnlyDictionary<Guid, string> headlines)
@@ -247,12 +255,13 @@ public sealed class PortfoliosController : ControllerBase
             var first = BuildDocument(group[0]);
             if (group.Length == 1) return first;
 
+            var document = group[0].Document!;
             return first with
             {
-                Asset = group[0].Document!.Asset!.Ticker,
-                OccurredAt = group[0].Document!.PublishedAt,
+                Asset = document.Asset!.Ticker,
+                OccurredAt = document.PublishedAt,
                 DocumentImportance = group.Min(a => a.Importance).ToString(),
-                DocumentType = group[0].Document!.DocumentType,
+                DocumentType = ResolveNewsDocumentType(document.DocumentType, document.SourceType),
                 GroupedDocuments = new[] { first }.Concat(group.Skip(1).Select(BuildDocument)).ToArray()
             };
         }).ToList();

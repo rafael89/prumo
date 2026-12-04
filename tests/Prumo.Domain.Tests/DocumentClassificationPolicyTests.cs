@@ -21,6 +21,8 @@ public sealed class DocumentClassificationPolicyTests
     [InlineData("Relatórios", "Relatório Gerencial", null, DocumentType.ManagementReport)]
     [InlineData("Informes Periódicos", "Informe Mensal", null, DocumentType.MonthlyReport)]
     [InlineData("Informes Periódicos", "Informe Trimestral", null, DocumentType.QuarterlyReport)]
+    [InlineData("Informes Periódicos", "Informe Mensal Estruturado", null, DocumentType.MonthlyReport)]
+    [InlineData("Informes Periódicos", "Informe Trimestral Estruturado", null, DocumentType.QuarterlyReport)]
     [InlineData("Fatos Relevantes", "Fato Relevante", null, DocumentType.RelevantFact)]
     [InlineData("Comunicado ao Mercado", "Outros Comunicados Não Considerados Fatos Relevantes", null, DocumentType.Communication)]
     [InlineData("Comunicados ao Mercado", "Apresentações a analistas/agentes do mercado", null, DocumentType.Communication)]

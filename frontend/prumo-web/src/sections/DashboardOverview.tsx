@@ -328,8 +328,8 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
           </details>
         }
         const content = <>
-          <span className={`min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 sm:line-clamp-1 ${item.isDistributionNotice ? 'text-emerald-700' : 'text-slate-950'}`}>
-            {item.isDistributionNotice ? <span className="mr-2" title="Rendimentos e amortizações">
+          <span className="min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 text-slate-950 sm:line-clamp-1">
+            {item.isDistributionNotice ? <span className="mr-2 text-emerald-700" title="Rendimentos e amortizações">
               <FontAwesomeIcon icon={faDollarSign} aria-hidden="true" className="mr-1.5" />
               <span className="sr-only">Rendimentos e amortizações. </span>{item.asset}
             </span> : <NewsTicker asset={item.asset} importance={item.documentImportance} />}

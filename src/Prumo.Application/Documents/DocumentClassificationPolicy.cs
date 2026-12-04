@@ -17,15 +17,10 @@ public static class DocumentClassificationPolicy
             return DocumentType.Communication;
         if (category is "RELATORIOS" && (type is "RELATORIO GERENCIAL" or "RELAT GERENCIAL"))
             return DocumentType.ManagementReport;
-        if (category is "INFORMES PERIODICOS" && type is "INFORME MENSAL")
-            return DocumentType.MonthlyReport;
-        if (category is "INFORMES PERIODICOS" && type is "INFORME TRIMESTRAL")
-            return DocumentType.QuarterlyReport;
-
         // Compatibility with older CVM eventual files that expose only TP_DOC.
         if (type is "RELATORIO GERENCIAL" or "RELAT GERENCIAL" or "RELATORIO DE GESTAO") return DocumentType.ManagementReport;
-        if (type is "INFORME MENSAL") return DocumentType.MonthlyReport;
-        if (type is "INFORME TRIMESTRAL") return DocumentType.QuarterlyReport;
+        if (type is "INFORME MENSAL" or "INFORME MENSAL ESTRUTURADO") return DocumentType.MonthlyReport;
+        if (type is "INFORME TRIMESTRAL" or "INFORME TRIMESTRAL ESTRUTURADO") return DocumentType.QuarterlyReport;
         return DocumentType.Other;
     }
 
