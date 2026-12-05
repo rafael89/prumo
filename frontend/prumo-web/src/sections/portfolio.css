@@ -1,0 +1,116 @@
+.portfolio-layout {
+  --portfolio-summary: #fffcf5;
+  --portfolio-summary-border: #e9decd;
+  --portfolio-accent: #9a580b;
+  --portfolio-accent-surface: #fff0d6;
+  --portfolio-selected-border: #edcf96;
+  --portfolio-selected: #fffbf2;
+  --portfolio-hover: #f4f6f9;
+  --portfolio-danger-hover: #fff1f2;
+  --portfolio-danger: #be123c;
+  --portfolio-primary: #f7bc48;
+  --portfolio-primary-hover: #f1ac2b;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+[data-theme='dark'] .portfolio-layout {
+  --portfolio-summary: #1d293b;
+  --portfolio-summary-border: #3b485a;
+  --portfolio-accent: #f7c46a;
+  --portfolio-accent-surface: #493b29;
+  --portfolio-selected-border: #6c5736;
+  --portfolio-selected: #322e2a;
+  --portfolio-hover: #28364b;
+  --portfolio-danger-hover: #492635;
+  --portfolio-danger: #fda4af;
+  --portfolio-primary: #f5bb52;
+  --portfolio-primary-hover: #f9cb75;
+}
+
+.portfolio-summary {
+  background: var(--portfolio-summary);
+  border: 1px solid var(--portfolio-summary-border);
+}
+
+.portfolio-summary-divider {
+  border-color: var(--portfolio-summary-border);
+}
+
+.portfolio-summary-icon {
+  background: var(--portfolio-accent-surface);
+  color: var(--portfolio-accent);
+}
+
+.portfolio-choice:hover,
+.portfolio-row:hover,
+.portfolio-icon-button:hover:enabled {
+  background: var(--portfolio-hover);
+}
+
+.portfolio-choice[aria-pressed='true'] {
+  background: var(--portfolio-selected);
+  border-color: var(--portfolio-selected-border);
+}
+
+.portfolio-icon-button:hover:enabled {
+  color: inherit;
+}
+
+.portfolio-icon-button.portfolio-delete-button:hover:enabled {
+  background: var(--portfolio-danger-hover);
+  color: var(--portfolio-danger);
+}
+
+.portfolio-primary-button {
+  background: var(--portfolio-primary);
+  color: #2d1d0a;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.portfolio-primary-button:hover:enabled {
+  background: var(--portfolio-primary-hover);
+}
+
+@media (640px <= width < 1200px) {
+  .portfolio-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 768px) {
+  .portfolio-position-grid {
+    grid-template-columns: minmax(5rem, 1.7fr) 3.25rem minmax(4.25rem, .47fr) minmax(5.5rem, .57fr) minmax(7rem, .74fr) 3.5rem 4.75rem;
+    column-gap: .75rem;
+  }
+}
+
+@media (min-width: 1200px) {
+  .portfolio-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(22rem, 26vw, 24rem);
+    grid-template-rows: auto auto 1fr;
+    align-items: start;
+  }
+
+  .portfolio-summary,
+  .portfolio-asset-detail {
+    grid-column: 1 / -1;
+  }
+
+  .portfolio-list {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .portfolio-positions {
+    grid-column: 1;
+    grid-row: 2 / 4;
+  }
+
+  .portfolio-tools {
+    grid-column: 2;
+    grid-row: 3;
+  }
+}
