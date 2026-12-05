@@ -150,6 +150,27 @@ public sealed class DocumentDiscoveryServiceTests
         Assert.DoesNotContain(db.ProcessingJobs, job => job.DocumentId == ignored.Id);
     }
 
+    [Fact]
+    public async Task Keeps_confirmed_event_invitation_without_skipping_other_market_communications()
+    {
+        await using var db = CreateDb();
+        var asset = AddPositionedAsset(db, "HGLG11");
+        var invitation = Candidate(asset, "1402617", From.AddDays(3), DocumentType.Communication) with
+        {
+            SourceCategory = "Comunicado ao Mercado",
+            SourceType = "Outros Comunicados Não Considerados Fatos Relevantes"
+        };
+        var other = invitation with { SourceIdentifier = "other", SourceUrl = "https://example.test/other" };
+        var source = new FakeDocumentSource(invitation, other) { Name = "CVM/FNET" };
+
+        await CreateService(db, source).DiscoverAsync(From, To, TestContext.Current.CancellationToken);
+
+        var ignored = Assert.Single(db.Documents, document => document.ProcessingStatus == DocumentProcessingStatus.Ignored);
+        Assert.Equal("1402617", ignored.SourceIdentifier);
+        var job = Assert.Single(db.ProcessingJobs);
+        Assert.Equal("other", db.Documents.Single(document => document.Id == job.DocumentId).SourceIdentifier);
+    }
+
     private static DocumentDiscoveryService CreateService(PrumoDbContext db, FakeDocumentSource source)
     {
         var enrichment = new CvmFiiCnpjEnrichmentService(
@@ -185,7 +206,7 @@ public sealed class DocumentDiscoveryServiceTests
     private sealed class FakeDocumentSource(params DocumentCandidate[] candidates) : IDocumentSource
     {
         private readonly IReadOnlyList<DocumentCandidate> candidates = candidates;
-        public string Name => "Test source";
+        public string Name { get; init; } = "Test source";
         public Exception? Failure { get; init; }
         public DateTimeOffset? LastFrom { get; private set; }
         public DateTimeOffset? LastTo { get; private set; }

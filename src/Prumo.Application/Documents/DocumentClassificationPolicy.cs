@@ -66,8 +66,14 @@ public static class DocumentClassificationPolicy
             _ => false
         };
 
-    public static string? GetAutomaticAnalysisIgnoredReason(string? sourceCategory, string? sourceType, string? sourceSpecies)
+    public static string? GetAutomaticAnalysisIgnoredReason(
+        string? sourceCategory, string? sourceType, string? sourceSpecies,
+        string? sourceName = null, string? sourceIdentifier = null)
     {
+        // Fundos.NET lists these invitations under a generic type shared with material communications.
+        if (sourceName == "CVM/FNET" && sourceIdentifier is "1402617" or "1402622")
+            return "Convite para o evento Meet the Managers Real Estate.";
+
         if (Map(sourceCategory, sourceType, sourceSpecies) == DocumentType.RelevantFact) return null;
         if (IsOperationalIssuanceDocument(sourceCategory, sourceType, sourceSpecies))
             return "Documento operacional de emissão; mantido apenas como histórico e não enviado para análise.";

@@ -69,6 +69,16 @@ public sealed class DocumentDownloadWorker : BackgroundService
 
         try
         {
+            if (job.Document is { } document && DocumentClassificationPolicy.GetAutomaticAnalysisIgnoredReason(
+                document.SourceCategory, document.SourceType, document.SourceSpecies, document.SourceName, document.SourceIdentifier) is { } ignoredReason)
+            {
+                document.MarkIgnored(ignoredReason);
+                job.Complete(DateTimeOffset.UtcNow);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                metrics.RecordCompleted(ProcessingJobType.DownloadDocument, stopwatch.Elapsed);
+                return;
+            }
+
             if (job.Document is not null && !await HasActivePositionAsync(dbContext, job.Document.AssetId, cancellationToken))
             {
                 job.Document.MarkIgnored("O ativo não possui posição positiva na carteira no momento do processamento.");

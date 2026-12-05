@@ -82,4 +82,17 @@ public sealed class DocumentClassificationPolicyTests
     [InlineData(null, null, null, false)]
     public void Skips_only_known_operational_metadata(string? category, string? type, string? species, bool ignored)
         => Assert.Equal(ignored, DocumentClassificationPolicy.GetAutomaticAnalysisIgnoredReason(category, type, species) is not null);
+
+    [Theory]
+    [InlineData("CVM/FNET", "1402617", true)]
+    [InlineData("CVM/FNET", "1402622", true)]
+    [InlineData("CVM/FNET", "1402618", false)]
+    [InlineData("Outra fonte", "1402617", false)]
+    public void Skips_only_confirmed_fnet_event_invitations(string source, string identifier, bool ignored)
+    {
+        var reason = DocumentClassificationPolicy.GetAutomaticAnalysisIgnoredReason(
+            "Comunicado ao Mercado", "Outros Comunicados Não Considerados Fatos Relevantes", null, source, identifier);
+
+        Assert.Equal(ignored, reason is not null);
+    }
 }

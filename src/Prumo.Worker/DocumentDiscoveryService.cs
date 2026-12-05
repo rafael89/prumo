@@ -185,7 +185,8 @@ public sealed class DocumentDiscoveryService
 
                 var document = new Document(asset.Id, candidate.DocumentType, candidate.PublishedAt, source.Name, candidate.SourceIdentifier, candidate.SourceUrl, fingerprint, candidate.DownloadUrl, candidate.SourceCategory, candidate.SourceType, candidate.SourceSpecies);
                 dbContext.Documents.Add(document);
-                var ignoredReason = DocumentClassificationPolicy.GetAutomaticAnalysisIgnoredReason(candidate.SourceCategory, candidate.SourceType, candidate.SourceSpecies);
+                var ignoredReason = DocumentClassificationPolicy.GetAutomaticAnalysisIgnoredReason(
+                    candidate.SourceCategory, candidate.SourceType, candidate.SourceSpecies, source.Name, candidate.SourceIdentifier);
                 if (ignoredReason is not null)
                 {
                     document.MarkIgnored(ignoredReason);
@@ -194,11 +195,11 @@ public sealed class DocumentDiscoveryService
                 else
                 {
                     dbContext.ProcessingJobs.Add(new ProcessingJob(document.Id, ProcessingJobType.DownloadDocument, DateTimeOffset.UtcNow));
+                    logger.LogInformation("Document {DocumentId} discovered and download job queued.", document.Id);
                 }
                 await dbContext.SaveChangesAsync(cancellationToken);
                 assetDocuments.Add(document);
                 newDocuments++;
-                logger.LogInformation("Document {DocumentId} discovered and download job queued.", document.Id);
             }
 
             return Complete(normalizedFrom, normalizedTo, assets.Count, candidates.Count, newDocuments, existingCount, skipped, failed, startedAt);

@@ -67,7 +67,7 @@ public sealed partial class DocumentAnalysisProcessor
             ?? throw new InvalidOperationException("Documento do job nao encontrado.");
 
         var ignoredReason = DocumentClassificationPolicy.GetAutomaticAnalysisIgnoredReason(
-            document.SourceCategory, document.SourceType, document.SourceSpecies);
+            document.SourceCategory, document.SourceType, document.SourceSpecies, document.SourceName, document.SourceIdentifier);
         if (ignoredReason is not null)
         {
             document.MarkIgnored(ignoredReason);
