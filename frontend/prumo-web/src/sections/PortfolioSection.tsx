@@ -26,16 +26,17 @@ type PortfolioSectionProps = {
   setSelectedPortfolioId: (id: string | null) => void; setSelectedDocumentId: (id: string | null) => void; setPositionPage: (page: number) => void; setFeedback: (value: Feedback) => void; privacyHidden: boolean; positionForm: PositionForm; setPositionForm: Dispatch<SetStateAction<PositionForm>>; assetTypeOptions: Array<{ value: AssetType; label: string }>; handleCreatePosition: (event: FormEvent<HTMLFormElement>) => void
   createPosition: { isPending: boolean }; positionFeedback: PositionFormFeedback | null; clearPositionFeedback: () => void
   dashboard: UseQueryResult<DashboardData, Error>; editingPositionId: string | null; startEditing: (position: Position) => void; handleUpdatePosition: (event: FormEvent<HTMLFormElement>, positionId: string) => void; editForm: EditForm; setEditForm: Dispatch<SetStateAction<EditForm>>
-  updatePosition: Mutation<{ positionId: string; request: { quantity: number; averagePrice: number; currentPrice: number | null } }>; setEditingPositionId: (id: string | null) => void; deletePosition: Mutation<string>; selectedAsset: Position | null; setSelectedAssetId: (id: string | null) => void; onImportStateChange: (processing: boolean) => void
+  updatePosition: Mutation<{ positionId: string; request: { quantity: number; averagePrice: number; currentPrice: number | null } }>; cancelEditingPosition: () => void; deletePosition: Mutation<string>; selectedAsset: Position | null; setSelectedAssetId: (id: string | null) => void; onImportStateChange: (processing: boolean) => void
 }
 function formatCurrency(value: number | null | undefined, hidden = false) { if (hidden) return 'R$ ••••••'; if (value == null) return 'Sem valor'; return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value) }
 function formatNumber(value: number | null | undefined) { if (value == null) return '-'; return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(value) }
 const assetTypeLabels: Record<number, string> = { 0: 'A\u00e7\u00e3o', 1: 'FII', 2: 'ETF', 3: 'Outro' }
 const positionInputClass = 'mt-1.5 h-11 w-full min-w-0 rounded-lg border bg-white px-3 text-sm transition'
-const positionRowClass = 'portfolio-position-grid grid min-w-0 grid-cols-2 gap-3 md:items-center'
-const positionEditInputClass = 'block h-11 w-full min-w-0 rounded-lg border border-slate-300 px-2 text-sm tabular-nums md:h-9 md:text-right'
+const positionRowClass = 'portfolio-position-grid grid min-w-0 gap-x-2 gap-y-1.5 md:items-center md:gap-3'
+const positionEditInputClass = 'block h-11 w-full min-w-0 rounded-lg border border-slate-300 px-0.5 text-base tabular-nums min-[360px]:px-1 md:h-9 md:px-2 md:text-right md:text-sm'
 const iconButtonClass = 'portfolio-icon-button inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-sm text-slate-500 transition disabled:opacity-60'
 const deleteButtonClass = `${iconButtonClass} portfolio-delete-button`
+const positionActionsClass = 'portfolio-position-actions flex items-center justify-end gap-1 md:justify-center'
 const positionLabelClass = 'mb-0.5 block text-xs font-medium text-slate-500 md:hidden'
 const positionTypeClass = 'inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600'
 function formatAssetName(name: string, ticker: string) {
@@ -45,7 +46,7 @@ function formatAssetName(name: string, ticker: string) {
   const suffix = description.slice(prefix.length)
   return /^\s*[-–—]\s*/.test(suffix) ? suffix.replace(/^\s*[-–—]\s*/, '') : description
 }
-export function PortfolioSection({ portfolios, activePortfolio, portfolioName, setPortfolioName, handleCreatePortfolio, createPortfolio, deletePortfolio, renamePortfolio, editingPortfolioId, setEditingPortfolioId, editingPortfolioName, setEditingPortfolioName, setSelectedPortfolioId, setSelectedDocumentId, setPositionPage, setFeedback, privacyHidden, positionForm, setPositionForm, assetTypeOptions, handleCreatePosition, createPosition, positionFeedback, clearPositionFeedback, dashboard, editingPositionId, startEditing, handleUpdatePosition, editForm, setEditForm, updatePosition, setEditingPositionId, deletePosition, selectedAsset, setSelectedAssetId, onImportStateChange }: PortfolioSectionProps) {
+export function PortfolioSection({ portfolios, activePortfolio, portfolioName, setPortfolioName, handleCreatePortfolio, createPortfolio, deletePortfolio, renamePortfolio, editingPortfolioId, setEditingPortfolioId, editingPortfolioName, setEditingPortfolioName, setSelectedPortfolioId, setSelectedDocumentId, setPositionPage, setFeedback, privacyHidden, positionForm, setPositionForm, assetTypeOptions, handleCreatePosition, createPosition, positionFeedback, clearPositionFeedback, dashboard, editingPositionId, startEditing, handleUpdatePosition, editForm, setEditForm, updatePosition, cancelEditingPosition, deletePosition, selectedAsset, setSelectedAssetId, onImportStateChange }: PortfolioSectionProps) {
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [portfolioToDelete, setPortfolioToDelete] = useState<PortfolioItem | null>(null)
   const [positionToDelete, setPositionToDelete] = useState<Position | null>(null)
@@ -176,7 +177,7 @@ export function PortfolioSection({ portfolios, activePortfolio, portfolioName, s
               )}
 
               {dashboard.data && dashboard.data.positions.length > 0 && (
-                <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
+                <div className="mt-4 border-slate-200 max-md:-mx-2 md:overflow-hidden md:rounded-xl md:border">
                   <div className="portfolio-position-grid hidden border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-600 md:grid">
                     <span>Ativo</span>
                     <span>Tipo</span>
@@ -186,57 +187,67 @@ export function PortfolioSection({ portfolios, activePortfolio, portfolioName, s
                     <span className="text-right">Peso</span>
                     <span className="text-center">Ações</span>
                   </div>
-                  <div className="divide-y divide-slate-200">
+                  <div className="grid gap-2 divide-slate-200 md:block md:divide-y">
                     {dashboard.data.positions.map((position: Position) => {
+                      const isEditing = editingPositionId === position.id
                       const assetName = formatAssetName(position.name, position.ticker)
-                      const asset = <div className="col-span-2 min-w-0 md:col-span-1">
-                        <p className="truncate text-sm font-semibold">{position.ticker}</p>
-                        <p className="mt-0.5 wrap-anywhere text-xs text-slate-500 md:truncate" title={assetName}>{assetName}</p>
+                      const typeBadge = <span className={positionTypeClass}>{assetTypeLabels[position.assetType]}</span>
+                      const asset = <div className="portfolio-position-asset min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 md:block">
+                          <p className="min-w-0 truncate text-sm font-semibold">{position.ticker}</p>
+                          <span className="md:hidden">{typeBadge}</span>
+                        </div>
+                        <p className="mt-0.5 hidden truncate text-xs text-slate-500 md:block" title={assetName}>{assetName}</p>
                       </div>
-                      const type = <div className="min-w-0">
-                        <span className={positionLabelClass}>Tipo</span>
-                        <span className={positionTypeClass}>{assetTypeLabels[position.assetType]}</span>
-                      </div>
-                      const value = <div className="min-w-0 wrap-anywhere text-right text-sm font-semibold text-slate-900 tabular-nums">
-                        <span className={positionLabelClass}>Valor atual</span>
+                      const type = <div className="hidden min-w-0 md:block">{typeBadge}</div>
+                      const value = <div className="portfolio-position-value min-w-0 wrap-anywhere text-sm font-semibold text-slate-900 tabular-nums max-md:text-base md:text-right">
+                        <span className="sr-only md:hidden">Valor atual</span>
                         {formatCurrency(position.currentValue, privacyHidden)}
                       </div>
-                      const weight = <div className="min-w-0 text-sm text-slate-600 tabular-nums md:text-right">
+                      const weight = <div className="portfolio-position-weight min-w-0 text-sm text-slate-600 tabular-nums max-md:wrap-anywhere md:text-right">
                         <span className={positionLabelClass}>Peso</span>
                         {position.portfolioWeight.toFixed(2)}%
                       </div>
 
-                      return <div key={position.id} className={`px-3 py-3 transition md:py-2 ${editingPositionId === position.id ? 'bg-slate-50' : 'portfolio-row'}`}>
-                        {editingPositionId === position.id ? (
+                      return <div key={position.id} className={`border-slate-200 px-2 py-2 transition max-md:rounded-xl max-md:border md:px-3 ${isEditing ? 'bg-slate-50' : 'portfolio-row'}`}>
+                        {isEditing ? (
                           <form onSubmit={(event) => handleUpdatePosition(event, position.id)} className={positionRowClass}>
                             {asset}
                             {type}
-                            <label className="min-w-0"><span className={positionLabelClass}>Quantidade</span><input aria-label="Quantidade" value={editForm.quantity} onChange={(event) => setEditForm((current: EditForm) => ({ ...current, quantity: event.target.value }))} className={positionEditInputClass} /></label>
-                            <label className="min-w-0"><span className={positionLabelClass}>Preço ref.</span><input aria-label="Preço de referência" inputMode="decimal" value={editForm.currentPrice} onChange={(event) => setEditForm((current: EditForm) => ({ ...current, currentPrice: maskDecimalInput(event.target.value) }))} onBlur={() => setEditForm((current: EditForm) => ({ ...current, currentPrice: maskDecimalInput(current.currentPrice, true) }))} className={positionEditInputClass} /></label>
+                            <label className="portfolio-position-quantity min-w-0"><span className={positionLabelClass}>Qtde.</span><input aria-label="Quantidade" inputMode="decimal" value={editForm.quantity} onChange={(event) => setEditForm((current: EditForm) => ({ ...current, quantity: event.target.value }))} className={positionEditInputClass} /></label>
+                            <label className="portfolio-position-price min-w-0">
+                              <span className={positionLabelClass}>Preço ref.</span>
+                              <input aria-label="Preço de referência" inputMode="decimal" value={editForm.currentPrice} onChange={(event) => setEditForm(current => ({ ...current, currentPrice: maskDecimalInput(event.target.value) }))} onBlur={() => setEditForm(current => {
+                                const formattedPrice = maskDecimalInput(current.currentPrice, true)
+                                return Number(formattedPrice.replace(',', '.')) === Number(current.currentPrice.replace(',', '.'))
+                                  ? { ...current, currentPrice: formattedPrice }
+                                  : current
+                              })} className={positionEditInputClass} />
+                            </label>
                             {value}
                             {weight}
-                            <div className="flex items-center justify-end gap-1 md:justify-center">
+                            <div className={positionActionsClass}>
                               <button type="submit" aria-label="Salvar posição" title="Salvar posição" disabled={updatePosition.isPending} className="inline-flex size-9 items-center justify-center rounded-lg bg-emerald-50 text-sm text-emerald-700 disabled:opacity-60"><FontAwesomeIcon icon={faCheck} /></button>
-                              <button type="button" aria-label="Cancelar edição" title="Cancelar edição" onClick={() => setEditingPositionId(null)} className={iconButtonClass}><FontAwesomeIcon icon={faXmark} /></button>
+                              <button type="button" aria-label="Cancelar edição" title="Cancelar edição" onClick={cancelEditingPosition} className={`${iconButtonClass} border-slate-200`}><FontAwesomeIcon icon={faXmark} /></button>
                             </div>
                           </form>
                         ) : (
                           <div className={positionRowClass}>
                             {asset}
                             {type}
-                            <div className="min-w-0 wrap-anywhere text-right text-sm text-slate-600 tabular-nums">
-                              <span className={positionLabelClass}>Quantidade</span>
+                            <div className="portfolio-position-quantity min-w-0 wrap-anywhere text-sm text-slate-600 tabular-nums md:text-right">
+                              <span className={positionLabelClass}>Qtde.</span>
                               {formatNumber(position.quantity)}
                             </div>
-                            <div className="min-w-0 wrap-anywhere text-sm text-slate-600 tabular-nums md:text-right">
+                            <div className="portfolio-position-price min-w-0 wrap-anywhere text-sm text-slate-600 tabular-nums md:text-right">
                               <span className={positionLabelClass}>Preço ref.</span>
                               {formatCurrency(position.currentPrice, privacyHidden)}
                             </div>
                             {value}
                             {weight}
-                            <div className="flex items-center justify-end gap-1 md:justify-center">
-                              <button type="button" aria-label="Editar posição" title="Editar posição" onClick={() => startEditing(position)} className={iconButtonClass}><FontAwesomeIcon icon={faPen} /></button>
-                              <button type="button" aria-label="Excluir posição" title="Excluir posição" onClick={() => setPositionToDelete(position)} disabled={deletePosition.isPending} className={deleteButtonClass}><FontAwesomeIcon icon={faTrash} /></button>
+                            <div className={positionActionsClass}>
+                              <button type="button" aria-label="Editar posição" title="Editar posição" onClick={() => startEditing(position)} className={`${iconButtonClass} border-slate-200`}><FontAwesomeIcon icon={faPen} /></button>
+                              <button type="button" aria-label="Excluir posição" title="Excluir posição" onClick={() => setPositionToDelete(position)} disabled={deletePosition.isPending} className={`${deleteButtonClass} border-slate-200`}><FontAwesomeIcon icon={faTrash} /></button>
                             </div>
                           </div>
                         )}

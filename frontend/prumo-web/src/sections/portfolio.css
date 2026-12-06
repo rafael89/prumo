@@ -1,8 +1,8 @@
 .portfolio-layout {
-  --portfolio-summary: #fffcf5;
-  --portfolio-summary-border: #e9decd;
+  --portfolio-summary: var(--color-white);
+  --portfolio-summary-border: #dbe3ed;
   --portfolio-accent: #9a580b;
-  --portfolio-accent-surface: #fff0d6;
+  --portfolio-accent-surface: var(--color-slate-100);
   --portfolio-selected-border: #edcf96;
   --portfolio-selected: #fffbf2;
   --portfolio-hover: #f4f6f9;
@@ -77,6 +77,51 @@
 @media (640px <= width < 1200px) {
   .portfolio-choices {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (width < 768px) {
+  .portfolio-position-grid {
+    grid-template-columns: minmax(0, .95fr) minmax(0, 1.3fr) minmax(0, .95fr) auto;
+    grid-template-areas:
+      'asset asset value value'
+      'quantity price weight actions';
+    align-items: start;
+    column-gap: .25rem;
+    row-gap: .25rem;
+  }
+
+  .portfolio-position-asset {
+    grid-area: asset;
+    align-self: center;
+  }
+
+  .portfolio-position-quantity { grid-area: quantity; }
+  .portfolio-position-price { grid-area: price; }
+  .portfolio-position-weight { grid-area: weight; }
+
+  .portfolio-position-value {
+    grid-area: value;
+    align-self: center;
+    text-align: right;
+  }
+
+  .portfolio-position-actions {
+    grid-area: actions;
+    align-self: center;
+  }
+
+  form.portfolio-position-grid .portfolio-position-actions {
+    align-self: end;
+  }
+
+  .portfolio-position-actions > button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .portfolio-position-actions > .portfolio-icon-button {
+    border-width: 1px;
   }
 }
 

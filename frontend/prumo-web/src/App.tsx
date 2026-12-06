@@ -69,7 +69,7 @@ type CreatePositionRequest = {
   currentPrice: number | null
   registerPurchase?: boolean
 }
-type PositionFormContext = { portfolioId: string; location: Location }
+type PortfolioRouteContext = { portfolioId: string; location: Location }
 type UpdatePositionRequest = {
   quantity: number
   averagePrice: number
@@ -77,7 +77,7 @@ type UpdatePositionRequest = {
   registerPurchase?: boolean
   purchaseUnitPrice?: number
 }
-type PurchaseConfirmation = PositionFormContext & (
+type PurchaseConfirmation = PortfolioRouteContext & (
   | { kind: 'create'; request: CreatePositionRequest; ticker: string }
   | { kind: 'update'; positionId: string; request: UpdatePositionRequest; ticker: string; addedQuantity: number }
 )
@@ -103,13 +103,12 @@ function App() {
   const route = location.pathname
   const queryClient = useQueryClient()
   const documentIdFromUrl = new URLSearchParams(location.search).get('documentId') ?? (route.startsWith('/documents/') ? route.slice('/documents/'.length) : null)
-  const documentSelectionKey = `${route}|${location.search}`
   const [selectedPortfolioId, setSelectedPortfolioId] = useState<string | null>(null)
-  const [documentSelection, setDocumentSelection] = useState<{ key: string; id: string | null }>({ key: '', id: null })
-  const [editingPositionId, setEditingPositionId] = useState<string | null>(null)
+  const [documentSelection, setDocumentSelection] = useState<(PortfolioRouteContext & { id: string | null }) | null>(null)
+  const [editingPosition, setEditingPosition] = useState<Position | null>(null)
   const [pendingPurchaseConfirmation, setPurchaseConfirmation] = useState<PurchaseConfirmation | null>(null)
   const [feedback, setFeedback] = useState<Feedback>(null)
-  const [positionFeedback, setPositionFeedback] = useState<(PositionFormContext & { value: PositionFormFeedback }) | null>(null)
+  const [positionFeedback, setPositionFeedback] = useState<(PortfolioRouteContext & { value: PositionFormFeedback }) | null>(null)
   const [privacyHidden, setPrivacyHidden] = useState(() => {
     try {
       return localStorage.getItem('prumo.privacy.hidden') === 'true'
@@ -202,9 +201,9 @@ function App() {
     ? positionFeedback.value : null
   const purchaseConfirmation = pendingPurchaseConfirmation?.location === location && pendingPurchaseConfirmation.portfolioId === activePortfolio?.id
     ? pendingPurchaseConfirmation : null
-  const activeDocumentSelectionKey = `${documentSelectionKey}|${activePortfolio?.id ?? ''}`
-  const selectedDocumentId = documentSelection.key === activeDocumentSelectionKey ? documentSelection.id : documentIdFromUrl
-  const setSelectedDocumentId = (id: string | null) => setDocumentSelection({ key: activeDocumentSelectionKey, id })
+  const selectedDocumentId = documentSelection?.location === location && documentSelection.portfolioId === activePortfolio?.id
+    ? documentSelection.id : documentIdFromUrl
+  const setSelectedDocumentId = (id: string | null) => setDocumentSelection(activePortfolio ? { id, location, portfolioId: activePortfolio.id } : null)
   const dashboard = useQuery({
     queryKey: ['dashboard', activePortfolio?.id, positionPage],
     queryFn: () => getJson<Dashboard>(`/api/portfolios/${activePortfolio!.id}/dashboard?page=${positionPage}&pageSize=10`),
@@ -373,7 +372,7 @@ function App() {
   })
 
   const createPosition = useMutation({
-    mutationFn: ({ portfolioId, request }: PositionFormContext & { request: CreatePositionRequest }) =>
+    mutationFn: ({ portfolioId, request }: PortfolioRouteContext & { request: CreatePositionRequest }) =>
       sendJson<Position, CreatePositionRequest>(`/api/portfolios/${portfolioId}/positions`, 'POST', request),
     onSuccess: async (created, { portfolioId, location }) => {
       setPositionFeedback({ portfolioId, location, value: { tone: 'success', message: `Posição ${created.ticker} adicionada com sucesso.` } })
@@ -389,7 +388,7 @@ function App() {
     mutationFn: ({ positionId, request }: { positionId: string; request: UpdatePositionRequest }) =>
       sendJson<Position, UpdatePositionRequest>(`/api/portfolios/${activePortfolio!.id}/positions/${positionId}`, 'PUT', request),
     onSuccess: async (updated) => {
-      setEditingPositionId(null)
+      setEditingPosition(null)
       setFeedback({ tone: 'success', message: `Posição ${updated.ticker} atualizada com sucesso.` })
       await refreshPortfolioData(queryClient, activePortfolio?.id)
     },
@@ -401,7 +400,7 @@ function App() {
   const deletePosition = useMutation({
     mutationFn: (positionId: string) => sendVoid(`/api/portfolios/${activePortfolio!.id}/positions/${positionId}`),
     onSuccess: async () => {
-      setEditingPositionId(null)
+      setEditingPosition(null)
       setFeedback({ tone: 'success', message: 'Posição removida com sucesso.' })
       await refreshPortfolioData(queryClient, activePortfolio?.id)
     },
@@ -460,7 +459,7 @@ function App() {
   }
 
   function startEditing(position: Position) {
-    setEditingPositionId(position.id)
+    setEditingPosition(position)
     setEditForm({
       quantity: position.quantity.toString(),
       averagePrice: position.averagePrice.toString(),
@@ -471,7 +470,7 @@ function App() {
 
   function handleUpdatePosition(event: FormEvent<HTMLFormElement>, positionId: string) {
     event.preventDefault()
-    if (!activePortfolio) return
+    if (!activePortfolio || editingPosition?.id !== positionId) return
     const quantity = Number(editForm.quantity.replace(',', '.'))
     const averagePrice = Number(editForm.averagePrice.replace(',', '.'))
     const currentPrice = parseOptionalNumber(editForm.currentPrice)
@@ -481,10 +480,17 @@ function App() {
       return
     }
 
+    if (quantity === editingPosition.quantity && averagePrice === editingPosition.averagePrice && currentPrice === editingPosition.currentPrice) {
+      setEditingPosition(null)
+      setFeedback(null)
+      return
+    }
+
     const request: UpdatePositionRequest = { quantity, averagePrice, currentPrice }
-    const previousQuantity = dashboard.data?.positions.find(position => position.id === positionId)?.quantity ?? quantity
+    const previousPosition = dashboard.data?.positions.find(position => position.id === positionId)
+    const previousQuantity = previousPosition?.quantity ?? quantity
     if (quantity > previousQuantity) {
-      setPurchaseConfirmation({ kind: 'update', portfolioId: activePortfolio.id, location, positionId, request, ticker: dashboard.data?.positions.find(position => position.id === positionId)?.ticker ?? 'ativo', addedQuantity: quantity - previousQuantity })
+      setPurchaseConfirmation({ kind: 'update', portfolioId: activePortfolio.id, location, positionId, request, ticker: previousPosition?.ticker ?? 'ativo', addedQuantity: quantity - previousQuantity })
       return
     }
     updatePosition.mutate({ positionId, request })
@@ -557,7 +563,7 @@ function App() {
           {portfolios.isError && <p className="text-rose-700">Não foi possível conectar ao serviço do Prumo. Tente novamente em alguns instantes.</p>}
 
           {route === '/portfolio' && !portfolios.isLoading && !portfolios.isError && <div className="portfolio-layout">
-            <PortfolioSection portfolios={portfolios} activePortfolio={activePortfolio} portfolioName={portfolioName} setPortfolioName={setPortfolioName} handleCreatePortfolio={handleCreatePortfolio} createPortfolio={createPortfolio} deletePortfolio={deletePortfolio} renamePortfolio={renamePortfolio} editingPortfolioId={editingPortfolioId} setEditingPortfolioId={setEditingPortfolioId} editingPortfolioName={editingPortfolioName} setEditingPortfolioName={setEditingPortfolioName} setSelectedPortfolioId={setSelectedPortfolioId} setSelectedDocumentId={setSelectedDocumentId} setPositionPage={setPositionPage} setFeedback={setFeedback} privacyHidden={privacyHidden} positionForm={positionForm} setPositionForm={setPositionForm} positionFeedback={visiblePositionFeedback} clearPositionFeedback={() => setPositionFeedback(null)} assetTypeOptions={assetTypeOptions} handleCreatePosition={handleCreatePosition} createPosition={createPosition} dashboard={dashboard} editingPositionId={editingPositionId} startEditing={startEditing} handleUpdatePosition={handleUpdatePosition} editForm={editForm} setEditForm={setEditForm} updatePosition={updatePosition} setEditingPositionId={setEditingPositionId} deletePosition={deletePosition} selectedAsset={selectedAsset} setSelectedAssetId={setSelectedAssetId} onImportStateChange={setImportProcessing} />
+            <PortfolioSection portfolios={portfolios} activePortfolio={activePortfolio} portfolioName={portfolioName} setPortfolioName={setPortfolioName} handleCreatePortfolio={handleCreatePortfolio} createPortfolio={createPortfolio} deletePortfolio={deletePortfolio} renamePortfolio={renamePortfolio} editingPortfolioId={editingPortfolioId} setEditingPortfolioId={setEditingPortfolioId} editingPortfolioName={editingPortfolioName} setEditingPortfolioName={setEditingPortfolioName} setSelectedPortfolioId={setSelectedPortfolioId} setSelectedDocumentId={setSelectedDocumentId} setPositionPage={setPositionPage} setFeedback={setFeedback} privacyHidden={privacyHidden} positionForm={positionForm} setPositionForm={setPositionForm} positionFeedback={visiblePositionFeedback} clearPositionFeedback={() => setPositionFeedback(null)} assetTypeOptions={assetTypeOptions} handleCreatePosition={handleCreatePosition} createPosition={createPosition} dashboard={dashboard} editingPositionId={editingPosition?.id ?? null} startEditing={startEditing} handleUpdatePosition={handleUpdatePosition} editForm={editForm} setEditForm={setEditForm} updatePosition={updatePosition} cancelEditingPosition={() => setEditingPosition(null)} deletePosition={deletePosition} selectedAsset={selectedAsset} setSelectedAssetId={setSelectedAssetId} onImportStateChange={setImportProcessing} />
           </div>}
         </section>
         {route === '/portfolio' && purchaseConfirmation && <AppDialog
