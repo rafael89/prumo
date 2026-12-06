@@ -102,7 +102,6 @@ IHost host = Host.CreateDefaultBuilder(args)
         }
         services.AddSingleton<IAiRequestRateLimiter, AiRequestRateLimiter>();
         services.Configure<TextQualityOptions>(context.Configuration.GetSection("TextQuality"));
-        services.AddScoped<DocumentAnalysisProcessor>();
         services.AddScoped<HistoricalMaterialityReconciliationService>();
         services.AddSingleton<WorkerMetrics>();
         services.AddSingleton<AiAnalysisValidator>();
@@ -119,7 +118,10 @@ IHost host = Host.CreateDefaultBuilder(args)
         services.AddHostedService<StorageMaintenanceWorker>();
         services.AddHostedService<DocumentDownloadWorker>();
         if (!string.Equals(aiProvider, "None", StringComparison.OrdinalIgnoreCase))
+        {
+            services.AddScoped<DocumentAnalysisProcessor>();
             services.AddHostedService<DocumentAnalysisWorker>();
+        }
         services.AddHostedService<ContributionGuidanceWorker>();
     })
     .Build();

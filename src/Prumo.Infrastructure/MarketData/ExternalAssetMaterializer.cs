@@ -12,7 +12,7 @@ public sealed class ExternalAssetMaterializer(PrumoDbContext db)
         if (candidate.Origin != CandidateOrigin.ExternalDiscovery || candidate.AssetClass is null || string.IsNullOrWhiteSpace(candidate.Ticker) || string.IsNullOrWhiteSpace(candidate.Name))
             throw new ArgumentException("Candidato externo não verificado.", nameof(candidate));
         var ticker = candidate.Ticker.Trim().ToUpperInvariant();
-        if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({ticker}, 0))", cancellationToken);
+        if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({ticker}, 0))", cancellationToken);
         var existing = await db.Assets.SingleOrDefaultAsync(x => x.Ticker == ticker, cancellationToken);
         if (existing is not null) return existing.Id;
         var asset = new Asset(ticker, candidate.Name.Trim(), candidate.AssetType, candidate.Sector, candidate.AssetClass);

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 
-const server = await createServer({ server: { middlewareMode: true, hmr: false } })
+const server = await createServer({ server: { middlewareMode: true, ws: false } })
 let HistorySection
 try {
   ;({ HistorySection } = await server.ssrLoadModule('/src/sections/HistorySection.tsx'))

@@ -154,7 +154,7 @@ public sealed class PortfolioAssessmentCurrentService
 
             foreach (var replacement in pending)
             {
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                await db.Database.ExecuteSqlAsync($"""
                     INSERT INTO "PortfolioAssessments"
                         ("Id", "PortfolioId", "InvestmentEventId", "AttentionPriority", "ActionRequirement",
                          "CapitalDecisionImpact", "Status", "UserState", "Summary", "WhyItMatters",

@@ -30,7 +30,7 @@ public sealed class PostgresProcessingJobQueue : IProcessingJobQueue
         var type = (int)jobType;
 
         var job = await dbContext.ProcessingJobs
-            .FromSqlInterpolated($"""
+            .FromSql($"""
                 SELECT *
                 FROM "ProcessingJobs"
                      WHERE "JobType" = {type}

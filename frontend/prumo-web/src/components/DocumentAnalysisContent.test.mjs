@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-const server = await createServer({ server: { middlewareMode: true } })
+const server = await createServer({ server: { middlewareMode: true, ws: false } })
 let DocumentAnalysisContent
 let newsPreview
 try {

@@ -25,7 +25,7 @@ public sealed class TargetAllocationsController(PrumoDbContext db) : ControllerB
         if (Math.Abs(request.Allocations.Sum(x => x.TargetPercentage) - 100m) > .01m) return BadRequest("A soma das alocações deve ser 100%.");
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (db.Database.IsRelational())
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
+            await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
         if (!await db.Portfolios.AnyAsync(x => x.Id == portfolioId, ct)) return NotFound();
         var existing = await db.TargetAllocations.Where(x => x.PortfolioId == portfolioId).ToListAsync(ct);
         db.TargetAllocations.RemoveRange(existing);

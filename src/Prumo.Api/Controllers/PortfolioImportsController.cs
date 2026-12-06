@@ -42,7 +42,7 @@ public sealed class PortfolioImportsController : ControllerBase
         var hash = Convert.ToHexString(SHA256.HashData(await ReadAllAsync(file, ct))).ToLowerInvariant();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (db.Database.IsRelational())
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
+            await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
         var existingImport = await db.PortfolioImportSessions.SingleOrDefaultAsync(s => s.PortfolioId == portfolioId && s.Source == PortfolioImportSource.B3File && s.FileHash == hash, ct);
         if (existingImport is not null)
         {
@@ -61,7 +61,7 @@ public sealed class PortfolioImportsController : ControllerBase
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (db.Database.IsRelational())
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
+            await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
         var session = await db.PortfolioImportSessions.SingleOrDefaultAsync(s => s.Id == importSessionId && s.PortfolioId == portfolioId, ct);
         if (session is null) return NotFound();
         // Completion is permanent: a retry must never restore a removed position

@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-const server = await createServer({ server: { middlewareMode: true, hmr: false } })
+const server = await createServer({ server: { middlewareMode: true, ws: false } })
 let LoadingState
 try {
   ;({ LoadingState } = await server.ssrLoadModule('/src/components/LoadingState.tsx'))

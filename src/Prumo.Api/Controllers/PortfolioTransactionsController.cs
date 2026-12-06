@@ -19,7 +19,7 @@ public sealed class PortfolioTransactionsController(PrumoDbContext db, ExternalA
         if (request.Items.Any(x => x.Quantity <= 0 || x.UnitPrice <= 0)) return BadRequest("Quantidade e preço devem ser positivos.");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (db.Database.IsRelational())
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
+            await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
         var portfolio = await db.Portfolios.Include(x => x.Positions).ThenInclude(x => x.Asset).SingleOrDefaultAsync(x => x.Id == portfolioId, ct);
         if (portfolio is null) return NotFound();
         var guidance = request.GuidanceId.HasValue ? await db.ContributionGuidances.Include(x => x.Allocations).SingleOrDefaultAsync(x => x.Id == request.GuidanceId && x.PortfolioId == portfolioId, ct) : null;

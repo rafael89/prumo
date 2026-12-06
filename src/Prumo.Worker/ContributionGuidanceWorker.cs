@@ -465,7 +465,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
         while (true)
         {
             var job = await db.ContributionGuidanceJobs
-            .FromSqlInterpolated($"""
+            .FromSql($"""
                 SELECT *
                 FROM "ContributionGuidanceJobs"
                 WHERE "Status" = {queued}
@@ -504,7 +504,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
             var db = scope.ServiceProvider.GetRequiredService<PrumoDbContext>();
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var job = await db.ContributionGuidanceJobs
-                .FromSqlInterpolated($"SELECT * FROM \"ContributionGuidanceJobs\" WHERE \"Id\" = {jobId} FOR UPDATE")
+                .FromSql($"SELECT * FROM \"ContributionGuidanceJobs\" WHERE \"Id\" = {jobId} FOR UPDATE")
                 .SingleOrDefaultAsync(ct);
             if (job?.Status != ContributionGuidanceJobStatus.Processing || job.Attempts != attempt) return;
             job.RetryOrFail(error, MaxAttempts);
@@ -523,7 +523,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
         var db = scope.ServiceProvider.GetRequiredService<PrumoDbContext>();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var job = await db.ContributionGuidanceJobs
-            .FromSqlInterpolated($"SELECT * FROM \"ContributionGuidanceJobs\" WHERE \"Id\" = {jobId} FOR UPDATE")
+            .FromSql($"SELECT * FROM \"ContributionGuidanceJobs\" WHERE \"Id\" = {jobId} FOR UPDATE")
             .SingleAsync(ct);
         if (job.Status != ContributionGuidanceJobStatus.Processing || job.Attempts != attempt)
         {

@@ -42,11 +42,16 @@ public sealed class FiiDistributionNoticeParserTests
         Assert.Null(FiiDistributionNoticeParser.Parse("ValorProvento: 0,09\nValorProvento: 0,12\nDataPagamento: 2026-09-22"));
     }
 
+    public static TheoryData<string, decimal, int> PersistedAnalysisSummaries => new()
+    {
+        { "Rendimentos no valor de R$ 0,81 por cota, com pagamento programado para 25 de setembro de 2026.", 0.81m, 25 },
+        { "Rendimentos no valor de 0,09 por cota; pagamento previsto para 22 de setembro de 2026.", 0.09m, 22 },
+        { "Rendimentos de 0.35 por cota. Data de pagamento é 25/09/2026.", 0.35m, 25 },
+        { "Rendimentos de R$ 0,92 por cota. Pagamento será realizado em 2026-09-25.", 0.92m, 25 },
+    };
+
     [Theory]
-    [InlineData("Rendimentos no valor de R$ 0,81 por cota, com pagamento programado para 25 de setembro de 2026.", 0.81, 25)]
-    [InlineData("Rendimentos no valor de 0,09 por cota; pagamento previsto para 22 de setembro de 2026.", 0.09, 22)]
-    [InlineData("Rendimentos de 0.35 por cota. Data de pagamento é 25/09/2026.", 0.35, 25)]
-    [InlineData("Rendimentos de R$ 0,92 por cota. Pagamento será realizado em 2026-09-25.", 0.92, 25)]
+    [MemberData(nameof(PersistedAnalysisSummaries))]
     public void Parses_persisted_analysis_summary(string summary, decimal amount, int day)
     {
         var notice = FiiDistributionNoticeParser.ParseAnalysisSummary(summary);

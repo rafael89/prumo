@@ -319,7 +319,7 @@ public sealed class PortfoliosController : ControllerBase
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         if (dbContext.Database.IsRelational())
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", cancellationToken);
+            await dbContext.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", cancellationToken);
         var portfolio = await LoadPortfolio(portfolioId, cancellationToken);
         if (portfolio is null) return NotFound("Carteira não encontrada.");
 
@@ -390,7 +390,7 @@ public sealed class PortfoliosController : ControllerBase
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         if (dbContext.Database.IsRelational())
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", cancellationToken);
+            await dbContext.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", cancellationToken);
         var portfolio = await LoadPortfolio(portfolioId, cancellationToken);
         var position = portfolio?.Positions.SingleOrDefault(item => item.Id == positionId);
         if (position is null) return NotFound();
@@ -433,7 +433,7 @@ public sealed class PortfoliosController : ControllerBase
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         if (dbContext.Database.IsRelational())
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", cancellationToken);
+            await dbContext.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", cancellationToken);
         var portfolio = await LoadPortfolio(portfolioId, cancellationToken);
         var position = portfolio?.Positions.SingleOrDefault(item => item.Id == positionId);
         if (position is null) return NotFound();
