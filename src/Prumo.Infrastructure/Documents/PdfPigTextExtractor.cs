@@ -8,7 +8,7 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace Prumo.Infrastructure.Documents;
 
-public sealed class PdfPigTextExtractor : IPdfTextExtractor
+public sealed class PdfPigTextExtractor(IPdfOcr? ocr = null) : IPdfTextExtractor
 {
     public async Task<PdfTextExtractionResult> ExtractAsync(Stream pdf, CancellationToken cancellationToken = default)
     {
@@ -32,11 +32,10 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
                 return new PdfTextExtractionResult(true, text, null);
             }
 
+            (string Text, int PageCount) extraction;
             try
             {
-                var text = ExtractText(bytes);
-                cancellationToken.ThrowIfCancellationRequested();
-                return new PdfTextExtractionResult(true, text, null);
+                extraction = ExtractText(bytes);
             }
             catch (Exception strictException) when (IsRecoverablePdfParseFailure(strictException))
             {
@@ -48,9 +47,7 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
 
                 try
                 {
-                    var text = ExtractText(bytes, options);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    return new PdfTextExtractionResult(true, text, null);
+                    extraction = ExtractText(bytes, options);
                 }
                 catch (Exception lenientException) when (IsRecoverablePdfParseFailure(lenientException))
                 {
@@ -61,6 +58,12 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
                     return new PdfTextExtractionResult(false, string.Empty, $"Falha ao extrair texto: {strictException.Message}");
                 }
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ocr is not null && string.IsNullOrWhiteSpace(extraction.Text))
+                return await ocr.ExtractAsync(bytes, extraction.PageCount, cancellationToken);
+
+            return new PdfTextExtractionResult(true, extraction.Text, null);
         }
         catch (OperationCanceledException)
         {
@@ -76,18 +79,12 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
         }
     }
 
-    private static string ExtractText(byte[] bytes, ParsingOptions options)
+    private static (string Text, int PageCount) ExtractText(byte[] bytes, ParsingOptions? options = null)
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var document = PdfDocument.Open(stream, options);
-        return string.Join(Environment.NewLine, document.GetPages().Select(page => ContentOrderTextExtractor.GetText(page)));
-    }
-
-    private static string ExtractText(byte[] bytes)
-    {
-        using var stream = new MemoryStream(bytes, writable: false);
-        using var document = PdfDocument.Open(stream);
-        return string.Join(Environment.NewLine, document.GetPages().Select(page => ContentOrderTextExtractor.GetText(page)));
+        var text = string.Join(Environment.NewLine, document.GetPages().Select(page => ContentOrderTextExtractor.GetText(page)));
+        return (text, document.NumberOfPages);
     }
 
     private static string ExtractXmlText(XDocument document) =>

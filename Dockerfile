@@ -17,7 +17,7 @@ ENTRYPOINT ["dotnet", "Prumo.Api.dll"]
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS worker
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils \
+    && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-por \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/worker .
 ENTRYPOINT ["dotnet", "Prumo.Worker.dll"]

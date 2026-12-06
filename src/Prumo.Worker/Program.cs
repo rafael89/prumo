@@ -107,6 +107,7 @@ IHost host = Host.CreateDefaultBuilder(args)
         services.AddSingleton<WorkerMetrics>();
         services.AddSingleton<AiAnalysisValidator>();
         services.AddSingleton<IPortfolioImpactAssessmentService, PortfolioImpactAssessmentService>();
+        services.AddSingleton<IPdfOcr, TesseractPdfOcr>();
         services.AddSingleton<IPdfTextExtractor, PdfPigTextExtractor>();
         services.AddSingleton<ITextQualityValidator>(provider => new TextQualityValidator(provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<TextQualityOptions>>().Value));
         services.AddScoped<IDocumentSource>(provider => provider.GetRequiredService<CvmFnetDocumentSource>());

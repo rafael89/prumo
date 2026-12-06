@@ -1,3 +1,4 @@
+using Prumo.Application.Abstractions;
 using Prumo.Infrastructure.Documents;
 using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Core;
@@ -15,11 +16,13 @@ public sealed class PdfPigTextExtractorTests
     {
         await using var stream = PdfTestData.CreatePdfStream("Documento de teste com conteudo valido para extracao.");
 
-        var result = await extractor.ExtractAsync(stream, TestContext.Current.CancellationToken);
+        var ocr = new RecordingOcr();
+        var result = await new PdfPigTextExtractor(ocr).ExtractAsync(stream, TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
         Assert.Contains("Documento de teste", result.Text);
         Assert.Null(result.Error);
+        Assert.Null(ocr.PageCount);
     }
 
     [Fact]
@@ -42,6 +45,24 @@ public sealed class PdfPigTextExtractorTests
 
         Assert.True(result.Succeeded);
         Assert.Equal(string.Empty, result.Text.Trim());
+    }
+
+    [Fact]
+    public async Task Usa_ocr_para_pdf_sem_texto_e_retorna_o_conteudo_reconhecido()
+    {
+        var builder = new PdfDocumentBuilder();
+        builder.AddPage(PageSize.A4);
+        builder.AddPage(PageSize.A4);
+        var pdf = builder.Build();
+        await using var stream = new MemoryStream(pdf);
+        var ocr = new RecordingOcr();
+
+        var result = await new PdfPigTextExtractor(ocr).ExtractAsync(stream, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("Contrato de indenidade", result.Text);
+        Assert.Equal(2, ocr.PageCount);
+        Assert.Equal(pdf, ocr.Input);
     }
 
     [Fact]
@@ -80,5 +101,18 @@ public sealed class PdfPigTextExtractorTests
         var result = await extractor.ExtractAsync(stream, TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
+    }
+
+    private sealed class RecordingOcr : IPdfOcr
+    {
+        public int? PageCount { get; private set; }
+        public byte[]? Input { get; private set; }
+
+        public Task<PdfTextExtractionResult> ExtractAsync(ReadOnlyMemory<byte> pdf, int pageCount, CancellationToken cancellationToken)
+        {
+            PageCount = pageCount;
+            Input = pdf.ToArray();
+            return Task.FromResult(new PdfTextExtractionResult(true, "Contrato de indenidade", null));
+        }
     }
 }
