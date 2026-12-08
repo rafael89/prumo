@@ -200,6 +200,29 @@ public sealed class PortfolioImportAcceptanceTests
         Assert.Single(await service.List(fixture.PortfolioId, TestContext.Current.CancellationToken));
     }
 
+    [RelationalFact]
+    public async Task Preview_warns_only_for_unknown_transaction_tickers_and_confirmation_discovers_once()
+    {
+        var source = new CountingDocumentSource();
+        await using var fixture = await Fixture.CreateAsync(source);
+        var ct = TestContext.Current.CancellationToken;
+        fixture.Db.Assets.Add(new Asset("VALE3", "Vale", AssetType.Stock, null));
+        await fixture.Db.SaveChangesAsync(ct);
+        var date = new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.Zero);
+        var importer = new FakeImporter([
+            new("VALE3", date, 1, 60, 60, "B3", PortfolioTransactionType.Sell, FinancialDatePrecision.Exact),
+            new("ITUB4", date, 2, 20, 40, "B3", PortfolioTransactionType.Sell, FinancialDatePrecision.Exact)]);
+
+        var preview = await fixture.ReadPreviewAsync(importer);
+        Assert.True(preview.CanConfirm);
+        Assert.Contains("ITUB4", Assert.Single(preview.Warnings));
+
+        var confirmation = await fixture.ConfirmAsync(preview.ImportSessionId);
+        Assert.Equal(2, confirmation.ImportedTransactions);
+        Assert.Equal(1, source.Calls);
+        Assert.False(await fixture.Db.Assets.AnyAsync(asset => asset.Ticker == "ITUB4", ct));
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string adminConnection;
@@ -233,13 +256,14 @@ public sealed class PortfolioImportAcceptanceTests
             return await ConfirmAsync(await PreviewAsync());
         }
 
-        private PortfolioImportsController Controller() => new(Db, new[] { new FakeImporter() }, new NewAssetBootstrapService(Db, source, NullLogger<NewAssetBootstrapService>.Instance), new TransactionReconciliationService(Db), NullLogger<PortfolioImportsController>.Instance, new DevelopmentEnvironment());
+        private PortfolioImportsController Controller(IPortfolioImporter? importer = null) => new(Db, new[] { importer ?? new FakeImporter() }, new NewAssetBootstrapService(Db, source, NullLogger<NewAssetBootstrapService>.Instance), new TransactionReconciliationService(Db), NullLogger<PortfolioImportsController>.Instance, new DevelopmentEnvironment());
 
-        public async Task<Guid> PreviewAsync()
+        public async Task<Guid> PreviewAsync() => (await ReadPreviewAsync()).ImportSessionId;
+
+        public async Task<ImportPreviewDto> ReadPreviewAsync(IPortfolioImporter? importer = null)
         {
-            var preview = await Controller().Preview(portfolio.Id, file, default);
-            var previewBody = Assert.IsType<ImportPreviewDto>(Assert.IsAssignableFrom<Microsoft.AspNetCore.Mvc.ObjectResult>(preview.Result).Value);
-            return previewBody.ImportSessionId;
+            var preview = await Controller(importer).Preview(portfolio.Id, file, default);
+            return Assert.IsType<ImportPreviewDto>(Assert.IsAssignableFrom<Microsoft.AspNetCore.Mvc.ObjectResult>(preview.Result).Value);
         }
 
         public async Task<ImportConfirmationDto> ConfirmAsync(Guid sessionId)
@@ -252,20 +276,29 @@ public sealed class PortfolioImportAcceptanceTests
         { await Db.DisposeAsync(); await using var connection = new NpgsqlConnection(adminConnection); await connection.OpenAsync(); await using var command = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", connection); await command.ExecuteNonQueryAsync(); }
     }
 
-    private sealed class FakeImporter : IPortfolioImporter
+    private sealed class FakeImporter(IReadOnlyList<NormalizedPortfolioImportTransaction>? extraTransactions = null) : IPortfolioImporter
     {
         public bool CanHandle(string fileName, string? contentType, ReadOnlySpan<byte> header) => true;
         public Task<NormalizedPortfolioImport> ParseAsync(Stream content, CancellationToken cancellationToken = default)
         {
             var date = new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.Zero);
             var import = new NormalizedPortfolioImport(PortfolioImportSource.B3File, date, SnapshotCompleteness.Complete, [new("PETR4", "Petrobras", AssetType.Stock, AssetClass.BrazilianStock, 10, 32, 320, 30, "B3")], [], []);
-            import = import with { Transactions = [new("PETR4", date, 10, 32, 320, "B3", PortfolioTransactionType.Buy, FinancialDatePrecision.Exact)] };
+            import = import with { Transactions = [new("PETR4", date, 10, 32, 320, "B3", PortfolioTransactionType.Buy, FinancialDatePrecision.Exact), .. extraTransactions ?? []] };
             return Task.FromResult(import);
         }
     }
 
     private class EmptyDocumentSource : IDocumentSource
     { public virtual string Name => "Test"; public virtual Task<IReadOnlyList<DocumentCandidate>> FindAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<DocumentCandidate>>([]); }
+    private sealed class CountingDocumentSource : EmptyDocumentSource
+    {
+        public int Calls { get; private set; }
+        public override Task<IReadOnlyList<DocumentCandidate>> FindAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return base.FindAsync(tickers, cancellationToken);
+        }
+    }
     private sealed class ThrowingDocumentSource : EmptyDocumentSource
     { public override string Name => "Throwing"; public override Task<IReadOnlyList<DocumentCandidate>> FindAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken = default) => throw new InvalidOperationException("provider failure"); }
     private sealed class DevelopmentEnvironment : IWebHostEnvironment

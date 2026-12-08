@@ -2,6 +2,7 @@ using System.Data.Common;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Prumo.Api.Controllers;
 using Prumo.Api.Services;
@@ -76,6 +77,27 @@ public sealed class PerformanceRelationalTests
             Assert.Equal(5, dashboard.RecentUpdates!.Count);
             Assert.Equal(30, dashboard.RecentUpdatesTotalItems);
             Assert.Single((await db.Portfolios.WithContributionFinancials(db).SingleAsync(TestContext.Current.CancellationToken)).Positions.Single().Asset!.FundamentalSnapshots);
+
+            var ct = TestContext.Current.CancellationToken;
+            var disabled = new DocumentsController(db);
+            counter.Reads = 0;
+            var inactive = Assert.IsType<ProcessingStatusResponse>(Assert.IsType<OkObjectResult>((await disabled.GetDocumentProcessingStatus(portfolio.Id, ct)).Result).Value);
+            Assert.Equal(2, counter.Reads);
+            Assert.Equal(0, inactive.ActiveCount);
+            Assert.Equal("Completed", inactive.Status);
+
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AI:Provider"] = "Gemini" }).Build();
+            var enabled = new DocumentsController(db, configuration: configuration);
+            var active = Assert.IsType<ProcessingStatusResponse>(Assert.IsType<OkObjectResult>((await enabled.GetDocumentProcessingStatus(portfolio.Id, ct)).Result).Value);
+            Assert.Equal(30, active.ActiveCount);
+            Assert.Equal("Pending", active.Status);
+
+            var documentId = await db.Documents.Select(document => document.Id).FirstAsync(ct);
+            db.ProcessingJobs.Add(new ProcessingJob(documentId, ProcessingJobType.DownloadDocument, DateTimeOffset.UtcNow));
+            await db.SaveChangesAsync(ct);
+            var downloading = Assert.IsType<ProcessingStatusResponse>(Assert.IsType<OkObjectResult>((await disabled.GetDocumentProcessingStatus(portfolio.Id, ct)).Result).Value);
+            Assert.Equal(1, downloading.ActiveCount);
+            Assert.Equal("Pending", downloading.Status);
         }
         finally
         {

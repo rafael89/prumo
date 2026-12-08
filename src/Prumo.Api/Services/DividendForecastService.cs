@@ -37,10 +37,10 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
             .Where(x => x.PortfolioId == portfolioId && distributionAssetIds.Contains(x.AssetId) && x.RecordedAt < monthEnd)
             .OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.Id).ToListAsync(ct))
             .ToLookup(x => x.AssetId);
-        decimal QuantityOn(PortfolioPosition position, DateOnly? baseDate)
+        decimal? QuantityOn(PortfolioPosition position, DateOnly? baseDate)
             => baseDate is { } date
                 ? quantityHistory[position.AssetId].FirstOrDefault(x =>
-                    DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.RecordedAt, timeZone).DateTime) <= date)?.Quantity ?? position.Quantity
+                    DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.RecordedAt, timeZone).DateTime) <= date)?.Quantity
                 : position.Quantity;
         var flows = await db.PortfolioCashFlows.AsNoTracking()
             .Where(x => x.PortfolioId == portfolioId && x.Type == PortfolioCashFlowType.Income
@@ -88,10 +88,13 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
                             text => FiiDistributionNoticeParser.Parse(text ?? "", ticker, summary), token);
                         if (notice is null || !SameMonth(notice.PaymentDate, referenceMonth)) continue;
                         var quantity = QuantityOn(position, notice.BaseDate);
-                        documentItems[position.AssetId] = [quantity > 0
+                        documentItems[position.AssetId] = [quantity is > 0
                             ? new DividendForecastItem(document.AssetId, ticker,
-                                decimal.Round(notice.AmountPerUnit * quantity, 2), "Aviso aos Cotistas",
+                                decimal.Round(notice.AmountPerUnit * quantity.Value, 2), "Aviso aos Cotistas",
                                 document.SourceUrl, document.PublishedAt, notice.PaymentDate)
+                            : quantity is null
+                                ? new DividendForecastItem(document.AssetId, ticker, null, "Sem histórico de quantidade na data-base",
+                                    document.SourceUrl, document.PublishedAt, notice.PaymentDate)
                             : new DividendForecastItem(document.AssetId, ticker, null, "Sem posição na data-base", null, null)];
                         break;
                     }
@@ -128,14 +131,14 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
         foreach (var position in positions.Where(x => x.Asset is not null))
         {
             var item = items[position.AssetId];
-            if (item.PaymentDate is { } paymentDate && SameMonth(paymentDate, referenceMonth)) continue;
+            if (item.EstimatedMonthlyAmount.HasValue && item.PaymentDate is { } paymentDate && SameMonth(paymentDate, referenceMonth)) continue;
             var received = flows.Where(x => x.AssetId == position.AssetId)
                 .Select(x => (Flow: x, LocalDate: DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(x.OccurredAt, "America/Sao_Paulo").DateTime)))
                 .Where(x => SameMonth(x.LocalDate, referenceMonth)).ToList();
             items[position.AssetId] = received.Count > 0
                 ? new DividendForecastItem(position.AssetId, position.Asset!.Ticker, received.Sum(x => x.Flow.Amount), "Rendimento registrado", null,
                     received.Max(x => x.Flow.OccurredAt), received.Max(x => x.LocalDate))
-                : new DividendForecastItem(position.AssetId, position.Asset!.Ticker, null,
+                : item.PaymentDate.HasValue ? item : new DividendForecastItem(position.AssetId, position.Asset!.Ticker, null,
                     position.Quantity <= 0 ? "Sem posição atual" : "Sem pagamento informado neste mês", null, null);
         }
         var stockPaymentIds = stockItems.Select(x => x.AssetId).ToHashSet();
@@ -181,7 +184,7 @@ public static partial class DividendForecastCalculator
     private static partial Regex PaymentDatePattern();
 
     public static IReadOnlyList<DividendForecastItem> Calculate(IEnumerable<PortfolioPosition> positions, IEnumerable<InvestmentEvent> events, DateTimeOffset now,
-        DateOnly referenceMonth, Func<PortfolioPosition, DateOnly?, decimal>? quantityOn = null)
+        DateOnly referenceMonth, Func<PortfolioPosition, DateOnly?, decimal?>? quantityOn = null)
     {
         var recentEvents = events.Where(x => x.CreatedAt <= now)
             .SelectMany(x => x.AffectedAssets.Select(asset => (asset.Id, Event: x)))
@@ -203,11 +206,13 @@ public static partial class DividendForecastCalculator
                     if (!parsed.All(x => x.HasValue) || amounts.Count != 1 || paymentDates.Count != 1
                         || paymentDates[0].Year != referenceMonth.Year || paymentDates[0].Month != referenceMonth.Month) continue;
                     var baseDate = FiiDistributionNoticeParser.ReadAnalysisBaseDate(string.Join("\n", group.SelectMany(x => x.Facts.Append(x.Summary))));
-                    var quantity = quantityOn?.Invoke(position, baseDate) ?? position.Quantity;
-                    if (quantity <= 0) break;
+                    var quantity = quantityOn is null ? position.Quantity : quantityOn(position, baseDate);
+                    if (quantity is <= 0) break;
                     var document = group.First().DocumentAnalysis!.Document!;
-                    result.Add(new(position.AssetId, position.Asset.Ticker, decimal.Round(amounts[0] * quantity, 2),
-                        "Documento analisado", document.SourceUrl, document.PublishedAt, paymentDates[0]));
+                    result.Add(new(position.AssetId, position.Asset.Ticker,
+                        quantity is { } knownQuantity ? decimal.Round(amounts[0] * knownQuantity, 2) : null,
+                        quantity.HasValue ? "Documento analisado" : "Sem histórico de quantidade na data-base",
+                        document.SourceUrl, document.PublishedAt, paymentDates[0]));
                     break;
                 }
                 if (result.Any(x => x.AssetId == position.AssetId)) continue;
@@ -252,7 +257,7 @@ public static partial class DividendForecastCalculator
         => notices.Select(notice => new StockDistributionEvidence(notice, document, isNotice ? "Aviso aos Acionistas" : "Fato Relevante"));
 
     public static IReadOnlyList<DividendForecastItem> BuildStockItems(PortfolioPosition position, IEnumerable<StockDistributionEvidence> evidence, DateOnly referenceMonth,
-        Func<PortfolioPosition, DateOnly?, decimal>? quantityOn = null)
+        Func<PortfolioPosition, DateOnly?, decimal?>? quantityOn = null)
     {
         if (position.Asset is null) return [];
         // Publication recency resolves repeated or revised announcements of the same payment.
@@ -265,12 +270,12 @@ public static partial class DividendForecastCalculator
                     .Select(payments => (Evidence: payments.First(), BaseDate: payments.Key));
             })
             .Where(x => x.Evidence.Notice.PaymentDate.Year == referenceMonth.Year && x.Evidence.Notice.PaymentDate.Month == referenceMonth.Month)
-            .Select(x => (x.Evidence, Quantity: quantityOn?.Invoke(position, x.BaseDate) ?? position.Quantity))
-            .Where(x => x.Quantity > 0);
+            .Select(x => (x.Evidence, Quantity: quantityOn is null ? position.Quantity : quantityOn(position, x.BaseDate)))
+            .Where(x => x.Quantity is > 0);
         return unique.GroupBy(x => x.Evidence.Notice.PaymentDate).OrderBy(x => x.Key).Select(group => {
             var entries = group.OrderBy(x => x.Evidence.Notice.Type).ToList();
             var first = entries[0].Evidence;
-            var components = entries.Select(x => BuildStockComponent(x.Evidence, x.Quantity)).ToList();
+            var components = entries.Select(x => BuildStockComponent(x.Evidence, x.Quantity!.Value)).ToList();
             var source = entries.All(x => x.Evidence.Notice.Type == StockDistributionType.Dividend) ? first.Source
                 : first.Source + " · " + string.Join(" + ", components.Select(x => x.Type + (x.AmountBasis switch
                 {

@@ -14,16 +14,23 @@ public sealed class PortfolioPerformanceService(PrumoDbContext db, TransactionRe
         if (!await db.Portfolios.AnyAsync(x => x.Id == portfolioId, ct)) return null;
         var positions = await db.PortfolioPositions.AsNoTracking().Include(x => x.Asset).Where(x => x.PortfolioId == portfolioId).ToListAsync(ct);
         var transactions = await (canonical ?? new TransactionReconciliationService(db)).Canonical(portfolioId, ct);
+        var transactionsByAsset = transactions.SelectMany(transaction => transaction.Items.Select(item => (item.AssetId,
+            Transaction: new PerformanceTransaction(Enum.Parse<PortfolioTransactionType>(transaction.Type), item.Quantity,
+                item.UnitPrice, transaction.OccurredAt, Enum.Parse<FinancialDatePrecision>(transaction.DatePrecision)))))
+            .ToLookup(item => item.AssetId, item => item.Transaction);
         var flows = await db.PortfolioCashFlows.AsNoTracking().Where(x => x.PortfolioId == portfolioId).ToListAsync(ct);
         var assetIds = positions.Select(x => x.AssetId).ToHashSet();
         var prices = await db.AssetPrices.AsNoTracking().Where(x => assetIds.Contains(x.AssetId)).OrderByDescending(x => x.PriceDate).ThenByDescending(x => x.FetchedAt).ToListAsync(ct);
         var latest = prices.GroupBy(x => x.AssetId).ToDictionary(x => x.Key, x => x.First());
-        var assetResults = positions.Select(position => BuildAsset(position, transactions, prices, latest, from, to)).ToList();
+        var assetResults = positions.Select(position => BuildAsset(position, transactionsByAsset[position.AssetId], prices, latest, from, to)).ToList();
 
         var current = MetricSum(assetResults.Select(x => x.CurrentValuation));
         var cost = MetricSum(assetResults.Select(x => x.CurrentCostBasis));
         var unrealized = MetricSum(assetResults.Select(x => x.UnrealizedPnl));
-        var realized = MetricSum(assetResults.Select(x => x.RealizedPnl));
+        var closedAssetResults = transactionsByAsset
+            .Where(group => !assetIds.Contains(group.Key) && group.Any(x => x.Type == PortfolioTransactionType.Sell))
+            .Select(group => RealizedResult(PerformanceCalculator.CalculateCostBasis(group, 0, 0)));
+        var realized = MetricSum(assetResults.Select(x => x.RealizedPnl).Concat(closedAssetResults));
         var contributions = SumFlows(flows, PortfolioCashFlowType.Contribution, from, to);
         var withdrawals = SumFlows(flows, PortfolioCashFlowType.Withdrawal, from, to);
         var income = SumFlows(flows, PortfolioCashFlowType.Income, from, to);
@@ -32,10 +39,9 @@ public sealed class PortfolioPerformanceService(PrumoDbContext db, TransactionRe
         return new(current, contributions, withdrawals, net, income, cost, unrealized, realized, assetResults, from, to);
     }
 
-    private static AssetPerformanceDto BuildAsset(PortfolioPosition position, IReadOnlyList<CanonicalTransactionDto> allTransactions, IReadOnlyList<AssetPrice> prices, IReadOnlyDictionary<Guid, AssetPrice> latest, DateOnly? from, DateOnly? to)
+    private static AssetPerformanceDto BuildAsset(PortfolioPosition position, IEnumerable<PerformanceTransaction> transactions, IReadOnlyList<AssetPrice> prices, IReadOnlyDictionary<Guid, AssetPrice> latest, DateOnly? from, DateOnly? to)
     {
-        var tx = allTransactions.Where(x => x.Items.Any(i => i.AssetId == position.AssetId)).SelectMany(x => x.Items.Where(i => i.AssetId == position.AssetId).Select(i => new PerformanceTransaction(Enum.Parse<PortfolioTransactionType>(x.Type), i.Quantity, i.UnitPrice, x.OccurredAt, Enum.Parse<FinancialDatePrecision>(x.DatePrecision)))).ToList();
-        var basis = PerformanceCalculator.CalculateCostBasis(tx, position.Quantity, position.AveragePrice);
+        var basis = PerformanceCalculator.CalculateCostBasis(transactions, position.Quantity, position.AveragePrice);
         var valuation = latest.TryGetValue(position.AssetId, out var price)
             ? new PerformanceMetric(position.Quantity * price.Close, PerformanceCoverage.Complete, [])
             : position.CurrentValue.HasValue
@@ -47,12 +53,14 @@ public sealed class PortfolioPerformanceService(PrumoDbContext db, TransactionRe
         var unrealized = valuation.Value.HasValue && cost.Value.HasValue
             ? new PerformanceMetric(valuation.Value - cost.Value, MinCoverage(valuation.Coverage, cost.Coverage), valuation.Reasons.Concat(cost.Reasons).Distinct().ToArray())
             : new PerformanceMetric(null, PerformanceCoverage.Unavailable, valuation.Reasons.Concat(cost.Reasons).Distinct().ToArray());
-        var realized = basis.RealizedPnl.HasValue ? new PerformanceMetric(basis.RealizedPnl, basis.Coverage, basis.Reasons) : new PerformanceMetric(null, basis.Coverage, basis.Reasons);
+        var realized = RealizedResult(basis);
         var startPrice = from.HasValue ? prices.Where(x => x.AssetId == position.AssetId && x.PriceDate <= from).OrderByDescending(x => x.PriceDate).FirstOrDefault() : null;
         var endPrice = to.HasValue ? prices.Where(x => x.AssetId == position.AssetId && x.PriceDate <= to).OrderByDescending(x => x.PriceDate).FirstOrDefault() : null;
         var priceReturn = PerformanceCalculator.PriceReturn(startPrice?.Close, endPrice?.Close, startPrice?.PriceDate);
         return new(position.AssetId, position.Asset?.Ticker ?? string.Empty, valuation, cost, unrealized, realized, priceReturn, basis.CostBasis.HasValue ? "LedgerReconstructed" : null);
     }
+
+    private static PerformanceMetric RealizedResult(CostBasisResult basis) => new(basis.RealizedPnl, basis.Coverage, basis.Reasons);
 
     private static PerformanceMetric SumFlows(IEnumerable<PortfolioCashFlow> flows, PortfolioCashFlowType type, DateOnly? from, DateOnly? to)
     {

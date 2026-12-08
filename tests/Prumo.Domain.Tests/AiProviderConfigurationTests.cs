@@ -7,7 +7,8 @@ public sealed class AiProviderConfigurationTests
     [Fact]
     public void Disabled_ai_requires_no_credentials_or_model()
     {
-        var settings = new AiProviderOptions { Provider = "None" };
+        var settings = new AiProviderOptions();
+        Assert.Equal("None", settings.Provider);
         Assert.True(new AiProviderOptionsValidator().Validate(null, settings).Succeeded);
     }
 

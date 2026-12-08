@@ -114,7 +114,7 @@ app.UseAuthorization();
 
 app.MapControllers();
 app.MapGet("/api/configuration/ai", (IConfiguration configuration) =>
-    Results.Ok(new { enabled = !string.Equals(configuration["AI:Provider"] ?? "None", "None", StringComparison.OrdinalIgnoreCase) }));
+    Results.Ok(new { enabled = !string.Equals(configuration["AI:Provider"]?.Trim() ?? "None", "None", StringComparison.OrdinalIgnoreCase) }));
 app.MapHealthChecks("/health");
 app.MapHealthChecks("/health/ready");
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });

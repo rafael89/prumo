@@ -18,10 +18,13 @@ public sealed class DocumentsController : ControllerBase
 {
     private readonly PrumoDbContext dbContext;
     private readonly PortfolioAssessmentCurrentService currentAssessmentService;
+    private readonly bool analysisEnabled;
 
-    public DocumentsController(PrumoDbContext dbContext, PortfolioAssessmentCurrentService? currentAssessmentService = null)
+    public DocumentsController(PrumoDbContext dbContext, PortfolioAssessmentCurrentService? currentAssessmentService = null,
+        IConfiguration? configuration = null)
     {
         this.dbContext = dbContext;
+        analysisEnabled = !string.Equals(configuration?["AI:Provider"]?.Trim() ?? "None", "None", StringComparison.OrdinalIgnoreCase);
         this.currentAssessmentService = currentAssessmentService ?? new PortfolioAssessmentCurrentService(
             dbContext, new PortfolioImpactAssessmentService(), new PortfolioAssessmentFreshnessEvaluator(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<PortfolioAssessmentCurrentService>.Instance);
@@ -172,17 +175,27 @@ public sealed class DocumentsController : ControllerBase
     {
         if (!await dbContext.Portfolios.AnyAsync(portfolio => portfolio.Id == portfolioId, cancellationToken)) return NotFound();
 
-        var statuses = await dbContext.Documents
+        var counts = await dbContext.Documents
             .Where(document => dbContext.PortfolioPositions.Any(position => position.PortfolioId == portfolioId && position.AssetId == document.AssetId && position.Quantity > 0))
             .Select(document => new
             {
                 document.ProcessingStatus,
-                HasActiveJob = dbContext.ProcessingJobs.Any(job => job.DocumentId == document.Id && (job.Status == ProcessingJobStatus.Queued || job.Status == ProcessingJobStatus.Processing))
+                HasActiveJob = dbContext.ProcessingJobs.Any(job => job.DocumentId == document.Id
+                    && (analysisEnabled || job.JobType == ProcessingJobType.DownloadDocument)
+                    && (job.Status == ProcessingJobStatus.Queued || job.Status == ProcessingJobStatus.Processing))
             })
-            .ToListAsync(cancellationToken);
-        var processing = statuses.Count(item => item.ProcessingStatus == DocumentProcessingStatus.Processing && item.HasActiveJob);
-        var pending = statuses.Count(item => item.HasActiveJob && item.ProcessingStatus is (DocumentProcessingStatus.Discovered or DocumentProcessingStatus.Downloaded or DocumentProcessingStatus.WaitingProcessing));
-        var failed = statuses.Count(item => item.ProcessingStatus == DocumentProcessingStatus.Error);
+            .GroupBy(_ => 1)
+            .Select(group => new
+            {
+                Processing = group.Count(item => item.HasActiveJob && item.ProcessingStatus == DocumentProcessingStatus.Processing),
+                Pending = group.Count(item => item.HasActiveJob && (item.ProcessingStatus == DocumentProcessingStatus.Discovered
+                    || item.ProcessingStatus == DocumentProcessingStatus.Downloaded || item.ProcessingStatus == DocumentProcessingStatus.WaitingProcessing)),
+                Failed = group.Count(item => item.ProcessingStatus == DocumentProcessingStatus.Error)
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        var processing = counts?.Processing ?? 0;
+        var pending = counts?.Pending ?? 0;
+        var failed = counts?.Failed ?? 0;
         var state = processing > 0 ? "Processing" : pending > 0 ? "Pending" : failed > 0 ? "Failed" : "Completed";
         var message = state switch
         {

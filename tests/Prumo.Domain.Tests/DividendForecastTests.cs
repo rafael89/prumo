@@ -287,6 +287,7 @@ public sealed class DividendForecastTests
         await using var db = CreateDb();
         var (portfolio, asset) = await Seed(db, AssetClass.Fii, 100);
         var month = CurrentMonthDate(1).AddMonths(-12);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(month.AddDays(-1)), 100));
         AddAnalyzedFiiNotice(db, asset, 0.75m, month.AddDays(14), month.AddDays(-1), LocalNoon(month.AddDays(-1)));
         AddAnalyzedFiiNotice(db, asset, 1.25m, CurrentMonthDate(20), CurrentMonthDate(1), DateTimeOffset.UtcNow.AddDays(-1));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
@@ -668,6 +669,7 @@ public sealed class DividendForecastTests
         await using var db = CreateDb();
         var (portfolio, asset) = await Seed(db, AssetClass.Fii, 190, "XPML11");
         var month = CurrentMonthDate(1).AddMonths(-1);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(month.AddDays(16)), 190));
         var payment = month.AddDays(24);
         AddDownloadedDocument(db, asset, DocumentType.Other, LocalNoon(month.AddDays(16)),
             "Aviso aos Cotistas - Estruturado", "Rendimentos e Amortizações");
@@ -698,6 +700,7 @@ public sealed class DividendForecastTests
         await using var db = CreateDb();
         var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 400, "TAEE11");
         var month = new DateOnly(2026, 11, 1);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(new DateOnly(2026, 8, 14)), 400));
         AddDownloadedDocument(db, asset, DocumentType.Other, LocalNoon(new DateOnly(2026, 8, 11)), "Aviso aos Acionistas");
         const string text = """
             Total dividendos intercalares (R$) | Dividendos intercalares por ação TAEE3/TAEE4 (R$) | Dividendos intercalares por Unit TAEE11 (R$)
@@ -731,6 +734,7 @@ public sealed class DividendForecastTests
         await using var db = CreateDb();
         var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 200, "PETR4");
         var month = new DateOnly(2026, 11, 1);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(new DateOnly(2026, 8, 21)), 200));
         AddDownloadedDocument(db, asset, DocumentType.RelevantFact, LocalNoon(new DateOnly(2026, 8, 6)), "Fato Relevante");
         const string text = """
             Data base: Para ações negociadas na B3, a data base será em 21 de agosto de 2026.
@@ -753,6 +757,39 @@ public sealed class DividendForecastTests
         var decemberPayment = Assert.Single(december!.Items);
         Assert.Equal(new DateOnly(2026, 12, 21), decemberPayment.PaymentDate);
         Assert.Equal(2, decemberPayment.Components!.Count);
+    }
+
+    [Theory]
+    [InlineData(AssetClass.Fii, true)]
+    [InlineData(AssetClass.Fii, false)]
+    [InlineData(AssetClass.BrazilianStock, false)]
+    public async Task Unknown_quantity_on_base_date_does_not_use_todays_position(AssetClass assetClass, bool officialFiiNotice)
+    {
+        await using var db = CreateDb();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, asset) = await Seed(db, assetClass, 200);
+        var month = CurrentMonthDate(1).AddMonths(-1);
+        var baseDate = month.AddDays(9);
+        var payment = month.AddDays(24);
+        if (officialFiiNotice)
+            AddAnalyzedFiiNotice(db, asset, 1m, payment, baseDate, LocalNoon(baseDate));
+        else
+        {
+            var description = assetClass == AssetClass.Fii ? "Rendimentos de R$ 1,00 por cota" : "Dividendos de R$ 1,00 por ação";
+            AddDistribution(db, asset, $"{description}. Data-base: {baseDate:dd/MM/yyyy}. Pagamento em {payment:dd/MM/yyyy}.", LocalNoon(baseDate));
+        }
+        await db.SaveChangesAsync(ct);
+
+        var service = new DividendForecastService(db);
+        var result = await service.GetAsync(portfolio.Id, ct, month);
+        Assert.Equal(0m, result!.EstimatedMonthlyAmount);
+        Assert.Null(Assert.Single(result.Items).EstimatedMonthlyAmount);
+
+        AddIncome(db, portfolio.Id, asset.Id, 35m, LocalNoon(payment));
+        await db.SaveChangesAsync(ct);
+        var withIncome = await service.GetAsync(portfolio.Id, ct, month);
+        Assert.Equal(35m, withIncome!.EstimatedMonthlyAmount);
+        Assert.Equal("Rendimento registrado", Assert.Single(withIncome.Items).Source);
     }
 
     [Theory]

@@ -38,5 +38,7 @@ test('server internals are hidden while validation and duplicate errors stay use
   assert.equal(await readError(new Response('Npgsql.PostgresException: database error', { status: 500 }), 'Tente novamente.'), 'Tente novamente.')
   assert.equal(await readError(new Response('System.Exception: database error', { status: 400 }), 'Tente novamente.'), 'Tente novamente.')
   assert.match(await readError(new Response('GuidanceAlreadyConfirmed', { status: 409 }), 'Erro'), /já foi confirmado/)
+  assert.match(await readError(new Response('GuidanceNotFound', { status: 404 }), 'Erro'), /cenário do aporte não está disponível/)
+  assert.match(await readError(Response.json({ status: 'NotConfigured' }, { status: 409 }), 'Erro'), /alocações-alvo/)
   assert.equal(await readError(Response.json({ detail: 'Quantidade deve ser positiva.' }, { status: 400 }), 'Erro'), 'Quantidade deve ser positiva.')
 })

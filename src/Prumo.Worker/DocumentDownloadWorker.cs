@@ -13,6 +13,7 @@ namespace Prumo.Worker;
 
 public sealed class DocumentDownloadWorker : BackgroundService
 {
+    private const long MaxDocumentBytes = 50 * 1024 * 1024;
     private readonly IServiceScopeFactory scopeFactory;
     private readonly IHttpClientFactory httpClientFactory;
     private readonly JobProcessingOptions options;
@@ -190,18 +191,34 @@ public sealed class DocumentDownloadWorker : BackgroundService
     internal async Task<(byte[] Payload, DocumentPayloadKind Kind)> DownloadPayloadAsync(
         HttpClient client, Guid documentId, string downloadUrl, CancellationToken cancellationToken)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(client.Timeout);
+        try
+        {
+            return await FetchPayloadAsync(client, documentId, downloadUrl, deadline.Token);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("O download do documento excedeu o tempo limite.", exception);
+        }
+    }
+
+    private async Task<(byte[] Payload, DocumentPayloadKind Kind)> FetchPayloadAsync(
+        HttpClient client, Guid documentId, string downloadUrl, CancellationToken cancellationToken)
+    {
         Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri);
         if (GetCvmConsultationUrl(uri) is { } consultationUrl)
         {
             try
             {
-                using var consultation = await client.GetAsync(consultationUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
+                using var consultation = await client.GetAsync(consultationUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 consultation.EnsureSuccessStatusCode();
                 return await ReadDocumentPayloadAsync(consultation, documentId, consultationUrl, cancellationToken);
             }
             catch (Exception exception) when (exception is HttpRequestException or InvalidDataException
                 || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 logger.LogDebug(exception, "Consulta CVM indisponível, tentando o endereço publicado para {DocumentId}.", documentId);
             }
         }
@@ -213,6 +230,10 @@ public sealed class DocumentDownloadWorker : BackgroundService
     private static async Task<(byte[] Payload, DocumentPayloadKind Kind)> ReadDocumentPayloadAsync(
         HttpResponseMessage response, Guid documentId, Uri? requestedUri, CancellationToken cancellationToken)
     {
+        if (response.Content.Headers.ContentLength > MaxDocumentBytes)
+            throw new InvalidDataException("O documento excede o limite de 50 MiB.");
+
+        await response.Content.LoadIntoBufferAsync(MaxDocumentBytes, cancellationToken);
         var payload = await response.Content.ReadAsByteArrayAsync(cancellationToken);
         var contentType = response.Content.Headers.ContentType?.MediaType;
         if (DocumentPayloadDetector.TryDetect(payload, contentType, out var kind)) return (payload, kind);

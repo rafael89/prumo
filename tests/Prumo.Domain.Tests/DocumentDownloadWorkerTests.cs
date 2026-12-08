@@ -155,6 +155,47 @@ public sealed class DocumentDownloadWorkerTests
         Assert.Equal(new Uri(consultationUrl), Assert.Single(handler.Requests).RequestUri);
     }
 
+    [Fact]
+    public async Task Cancels_a_stalled_body_after_receiving_headers()
+    {
+        using var handler = new DownloadHandler(0, createResponse: _ => new(HttpStatusCode.OK)
+        {
+            Content = new TestContent((_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token))
+        });
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(1) };
+        using var fixture = new Fixture();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => fixture.Worker.DownloadPayloadAsync(
+            client, Guid.NewGuid(), "https://example.test/document.pdf", TestContext.Current.CancellationToken));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Rejects_an_oversized_body_without_content_length()
+    {
+        using var handler = new DownloadHandler(0, createResponse: _ => new(HttpStatusCode.OK)
+        {
+            Content = new TestContent(async (stream, token) =>
+            {
+                var chunk = new byte[1024 * 1024];
+                for (var index = 0; index < 51; index++) await stream.WriteAsync(chunk, token);
+            })
+        });
+        using var client = new HttpClient(handler);
+        using var fixture = new Fixture();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => fixture.Worker.DownloadPayloadAsync(
+            client, Guid.NewGuid(), "https://example.test/document.pdf", TestContext.Current.CancellationToken));
+    }
+
+    private sealed class TestContent(Func<Stream, CancellationToken, Task> write) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => write(stream, CancellationToken.None);
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+            => write(stream, cancellationToken);
+    }
+
     private static HttpResponseMessage HtmlResponse(string body, string? finalUrl = null) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "text/html"),

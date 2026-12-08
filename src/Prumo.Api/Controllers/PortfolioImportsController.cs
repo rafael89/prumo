@@ -18,6 +18,7 @@ namespace Prumo.Api.Controllers;
 public sealed class PortfolioImportsController : ControllerBase
 {
     private const long MaxUploadBytes = 10 * 1024 * 1024;
+    private const long MaxUploadRequestBytes = MaxUploadBytes + 1024 * 1024;
     private readonly PrumoDbContext db;
     private readonly IEnumerable<IPortfolioImporter> importers;
     private readonly NewAssetBootstrapService bootstrap;
@@ -27,7 +28,7 @@ public sealed class PortfolioImportsController : ControllerBase
     private readonly TransactionReconciliationService reconciliation;
 
     [HttpPost("b3/preview")]
-    [RequestSizeLimit(MaxUploadBytes)]
+    [RequestSizeLimit(MaxUploadRequestBytes)]
     public async Task<ActionResult<ImportPreviewDto>> Preview(Guid portfolioId, IFormFile file, CancellationToken ct)
     {
         if (!await db.Portfolios.AnyAsync(p => p.Id == portfolioId, ct)) return NotFound();
@@ -73,19 +74,26 @@ public sealed class PortfolioImportsController : ControllerBase
         if (session.Status != PortfolioImportStatus.Previewed)
             return Conflict("A sessão de importação não está disponível para confirmação.");
         var portfolio = await db.Portfolios.Include(p => p.Positions).ThenInclude(p => p.Asset).SingleAsync(p => p.Id == portfolioId, ct);
-        var createdAssets = 0; var addedToPortfolio = 0; var updated = 0; var cnpjsRecorded = 0; var addedAssetIds = new List<Guid>();
+        var tickers = normalized.Items.Select(x => x.Ticker).Concat(normalized.Transactions.Select(x => x.Ticker)).Distinct().ToArray();
+        var assetsByTicker = await db.Assets.Where(a => tickers.Contains(a.Ticker)).ToDictionaryAsync(a => a.Ticker, ct);
+        var createdAssets = 0; var addedToPortfolio = 0; var updated = 0; var cnpjsRecorded = 0;
         foreach (var item in normalized.Items)
         {
-            var asset = await db.Assets.SingleOrDefaultAsync(a => a.Ticker == item.Ticker, ct);
-            if (asset is null) { asset = new Asset(item.Ticker, item.AssetName, item.AssetType, null, item.AssetClass, item.Cnpj); db.Assets.Add(asset); createdAssets++; if (!string.IsNullOrWhiteSpace(asset.Cnpj)) cnpjsRecorded++; }
+            if (!assetsByTicker.TryGetValue(item.Ticker, out var asset))
+            {
+                asset = new Asset(item.Ticker, item.AssetName, item.AssetType, null, item.AssetClass, item.Cnpj);
+                db.Assets.Add(asset);
+                assetsByTicker.Add(item.Ticker, asset);
+                createdAssets++;
+                if (!string.IsNullOrWhiteSpace(asset.Cnpj)) cnpjsRecorded++;
+            }
             else if (!string.IsNullOrWhiteSpace(item.Cnpj) && string.IsNullOrWhiteSpace(asset.Cnpj)) { asset.SetCnpj(item.Cnpj); cnpjsRecorded++; }
             var position = portfolio.Positions.SingleOrDefault(p => p.AssetId == asset.Id);
-            if (position is null) { position = new PortfolioPosition(portfolio.Id, asset.Id, item.Quantity, item.AveragePrice ?? 0, item.CurrentPrice); portfolio.Positions.Add(position); db.PortfolioPositions.Add(position); addedToPortfolio++; addedAssetIds.Add(asset.Id); }
+            if (position is null) { position = new PortfolioPosition(portfolio.Id, asset.Id, item.Quantity, item.AveragePrice ?? 0, item.CurrentPrice); portfolio.Positions.Add(position); db.PortfolioPositions.Add(position); addedToPortfolio++; }
             else { position.Update(item.Quantity, item.AveragePrice ?? position.AveragePrice, item.CurrentPrice ?? position.CurrentPrice); updated++; }
         }
         PortfolioCalculator.RecalculateWeights(portfolio.Positions);
         await db.SaveChangesAsync(ct);
-        var assetsByTicker = await db.Assets.Where(a => normalized.Transactions.Select(t => t.Ticker).Contains(a.Ticker)).ToDictionaryAsync(a => a.Ticker, ct);
         var importedTransactions = 0;
         var ignoredDuplicateTransactions = 0;
         var importedFingerprints = new HashSet<string>(StringComparer.Ordinal);
@@ -109,7 +117,6 @@ public sealed class PortfolioImportsController : ControllerBase
         var autoReconciled = await reconciliation.AutoResolveDeterministic(portfolioId, ct);
         await transaction.CommitAsync(ct);
         logger.LogInformation("Import confirmed: ImportSessionId={ImportSessionId}, PortfolioId={PortfolioId}, CreatedAssetCount={CreatedAssetCount}, AddedToPortfolioAssetCount={AddedToPortfolioAssetCount}, UpdatedPositionCount={UpdatedPositionCount}", session.Id, portfolioId, createdAssets, addedToPortfolio, updated);
-        try { await bootstrap.DiscoverLatestOnlyAsync(addedAssetIds, ct); } catch (Exception exception) { logger.LogError(exception, "Falha no discovery pós-importação: ImportSessionId={ImportSessionId}, PortfolioId={PortfolioId}", session.Id, portfolioId); }
         var importedDocumentAssetIds = portfolio.Positions
             .Where(position => position.Quantity > 0 && position.Asset?.AssetClass is (AssetClass.Fii or AssetClass.BrazilianStock))
             .Select(position => position.AssetId)
@@ -145,7 +152,22 @@ public sealed class PortfolioImportsController : ControllerBase
         var existing = await db.PortfolioPositions.Include(p => p.Asset).Where(p => p.PortfolioId == portfolioId).ToListAsync(ct);
         var newItems = normalized.Items.Where(i => existing.All(p => p.Asset?.Ticker != i.Ticker)).Select(i => i.Ticker).ToList();
         var updated = normalized.Items.Where(i => existing.Any(p => p.Asset?.Ticker == i.Ticker)).Select(i => i.Ticker).ToList();
-        return new(session.Id, normalized.Source, normalized.ReferenceDate, newItems, updated, [], normalized.Warnings, normalized.Errors, session.Status == PortfolioImportStatus.Previewed && normalized.Errors.Count == 0 && normalized.Items.Count > 0);
+        var canConfirm = session.Status == PortfolioImportStatus.Previewed && normalized.Errors.Count == 0 && normalized.Items.Count > 0;
+        var warnings = normalized.Warnings.ToList();
+        if (canConfirm)
+        {
+            var positionTickers = normalized.Items.Select(item => item.Ticker).ToHashSet(StringComparer.Ordinal);
+            var transactionTickers = normalized.Transactions.Select(item => item.Ticker).Distinct(StringComparer.Ordinal)
+                .Where(ticker => !positionTickers.Contains(ticker)).ToArray();
+            if (transactionTickers.Length > 0)
+            {
+                var knownTickers = await db.Assets.Where(asset => transactionTickers.Contains(asset.Ticker))
+                    .Select(asset => asset.Ticker).ToHashSetAsync(ct);
+                warnings.AddRange(transactionTickers.Where(ticker => !knownTickers.Contains(ticker)).Order(StringComparer.Ordinal)
+                    .Select(ticker => $"Movimentações de {ticker} serão ignoradas: ativo ausente no catálogo e nas posições do arquivo."));
+            }
+        }
+        return new(session.Id, normalized.Source, normalized.ReferenceDate, newItems, updated, [], warnings, normalized.Errors, canConfirm);
     }
     private static async Task<byte[]> ReadAllAsync(IFormFile file, CancellationToken ct) { await using var stream = file.OpenReadStream(); using var memory = new MemoryStream(); await stream.CopyToAsync(memory, ct); return memory.ToArray(); }
 }

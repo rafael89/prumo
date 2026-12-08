@@ -34,9 +34,11 @@ export async function readError(response: Response, fallback: string): Promise<s
   const text = await response.text()
   if (!text || response.status >= 500) return fallback
   if (text.includes('GuidanceAlreadyConfirmed')) return 'Este aporte já foi confirmado. Consulte o histórico.'
+  if (text === 'GuidanceNotFound') return 'O cenário do aporte não está disponível. Gere um novo cenário.'
   if (/exception|stack trace| at |npgsql|microsoft\.|system\.|relation ".*" does not exist|select .* from/i.test(text)) return fallback
   try {
-    const problem = JSON.parse(text) as { detail?: unknown; title?: unknown }
+    const problem = JSON.parse(text) as { detail?: unknown; title?: unknown; status?: unknown }
+    if (problem.status === 'NotConfigured') return 'Configure as alocações-alvo da carteira para simular um aporte.'
     if (typeof problem.detail === 'string' && problem.detail.length < 300) return problem.detail
     if (typeof problem.title === 'string' && problem.title.length < 120) return problem.title
   } catch {
