@@ -1,5 +1,5 @@
 import { LoadingState } from '../components/LoadingState'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -349,7 +349,14 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
   </article>
 }
 
-type DividendComponent = { type: string; estimatedAmount: number; amountBasis: string; documentUrl: string }
+type DividendComponent = {
+  type: string
+  amountPerShare: number
+  grossAmountPerShare: number | null
+  estimatedAmount: number | null
+  amountBasis: string
+  documentUrl: string
+}
 
 type DividendForecast = {
   estimatedMonthlyAmount: number
@@ -364,15 +371,20 @@ type DividendForecast = {
   }>
 }
 
-type DividendPayment = DividendForecast['items'][number] & { key: string; label: string; distributionType?: string }
+type DividendPayment = DividendForecast['items'][number] & {
+  key: string
+  label: string
+  distributionType?: string
+  announcedAmountPerShare?: number
+}
 
 const initialMobileDividendCount = 5
 
-function dividendComponentLabel(component: DividendComponent) {
-  if (component.amountBasis === 'EstimatedNet') return `${component.type} (líquido estimado)`
-  if (component.amountBasis === 'Net') return `${component.type} (líquido)`
-  if (component.amountBasis === 'Gross') return `${component.type} (bruto)`
-  return component.type
+function dividendComponentLabel(type: string, amountBasis: string) {
+  if (amountBasis === 'EstimatedNet') return `${type} (líquido estimado)`
+  if (amountBasis === 'Net') return `${type} (líquido)`
+  if (amountBasis === 'Gross') return `${type} (bruto)`
+  return type
 }
 
 function DividendPaymentDate({ value }: { value: string }) {
@@ -402,18 +414,22 @@ function DividendTicker({ item, inTable = false }: { item: DividendPayment; inTa
   </a>
 }
 
-function DividendPaymentTable({ items, currency, sideBySide = false }: {
+function DividendPaymentTable({ items, paymentValue, sideBySide = false }: {
   items: DividendPayment[]
-  currency: (amount: number) => string
+  paymentValue: (item: DividendPayment) => ReactNode
   sideBySide?: boolean
 }) {
+  const hasUnitValues = items.some(item => item.estimatedMonthlyAmount === null)
+  const visibility = sideBySide
+    ? (hasUnitValues ? 'hidden xl:table' : 'hidden lg:table')
+    : (hasUnitValues ? 'hidden sm:table xl:hidden' : 'hidden sm:table lg:hidden')
   const groups = sideBySide ? [0, 1] : [0]
   const rows: DividendPayment[][] = []
   for (let start = 0; start < items.length; start += groups.length) {
     rows.push(items.slice(start, start + groups.length))
   }
 
-  return <table className={`w-full border-collapse text-xs leading-[18px] xl:text-[13px] ${sideBySide ? 'hidden lg:table' : 'hidden sm:table lg:hidden'}`}>
+  return <table className={`w-full border-collapse text-xs leading-[18px] xl:text-[13px] ${visibility}`}>
     {groups.map(group => <colgroup key={group}>
       <col style={{ width: `${32 / groups.length}%` }} />
       <col style={{ width: `${36 / groups.length}%` }} />
@@ -435,7 +451,7 @@ function DividendPaymentTable({ items, currency, sideBySide = false }: {
         return <Fragment key={group}>
           <td className={`py-px pr-1 ${group === 1 ? 'border-l border-slate-200 pl-2' : ''}`}><DividendTicker item={item} inTable /></td>
           <td className="whitespace-nowrap py-px"><DividendPaymentDate value={item.paymentDate!} /></td>
-          <td className={`whitespace-nowrap py-px text-right font-semibold text-slate-900 ${sideBySide && group === 0 ? 'pr-2' : ''}`}>{currency(item.estimatedMonthlyAmount!)}</td>
+          <td className={`whitespace-nowrap py-px text-right font-semibold text-slate-900 ${sideBySide && group === 0 ? 'pr-2' : ''}`}>{paymentValue(item)}</td>
         </Fragment>
       })}
     </tr>)}</tbody>
@@ -449,22 +465,34 @@ function DividendForecastWidget({ forecast, month, onMonthChange, privacyHidden 
   privacyHidden: boolean
 }) {
   const [allDividendsVisible, setAllDividendsVisible] = useState(false)
-  const currency = (amount: number) => privacyHidden ? 'R$ ••••••' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(amount)
+  const currency = (amount: number, maximumFractionDigits = 2) => privacyHidden ? 'R$ ••••••' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits }).format(amount)
+  const paymentValue = (item: DividendPayment) => {
+    if (item.estimatedMonthlyAmount !== null) return currency(item.estimatedMonthlyAmount)
+    if (item.announcedAmountPerShare === undefined) return '—'
+    return <span title="Estimativa indisponível sem histórico de quantidade na data-base" className="block text-[11px] leading-tight">
+      <span className="sr-only">Estimativa indisponível. Valor anunciado </span>
+      {currency(item.announcedAmountPerShare, 12)} <span className="block font-normal text-slate-600">por unidade</span>
+    </span>
+  }
   const orderedItems = (forecast.data?.items ?? [])
-    .filter(item => item.paymentDate !== null && item.estimatedMonthlyAmount !== null)
+    .filter(item => item.paymentDate !== null && (item.estimatedMonthlyAmount !== null || item.components?.length))
     .sort((left, right) =>
       (left.paymentDate ?? '9999-12-31').localeCompare(right.paymentDate ?? '9999-12-31')
       || left.ticker.localeCompare(right.ticker, 'pt-BR', { sensitivity: 'base' }))
     .flatMap(item => {
       const key = `${item.assetId}:${item.paymentDate}`
-      return item.components?.length ? item.components.map((component, index) => ({
-        ...item,
-        key: `${key}:${index}`,
-        label: dividendComponentLabel(component),
-        distributionType: component.type,
-        documentUrl: component.documentUrl,
-        estimatedMonthlyAmount: component.estimatedAmount,
-      })) : [{ ...item, key, label: '' }]
+      return item.components?.length ? item.components.map((component, index) => {
+        const announcedGross = component.estimatedAmount === null && component.amountBasis === 'EstimatedNet' ? component.grossAmountPerShare : null
+        return {
+          ...item,
+          key: `${key}:${index}`,
+          label: dividendComponentLabel(component.type, announcedGross !== null ? 'Gross' : component.amountBasis),
+          distributionType: component.type,
+          documentUrl: component.documentUrl,
+          estimatedMonthlyAmount: component.estimatedAmount,
+          announcedAmountPerShare: announcedGross ?? component.amountPerShare,
+        }
+      }) : [{ ...item, key, label: '' }]
     })
   const total = currency(forecast.data?.estimatedMonthlyAmount ?? 0)
   return <div className="relative order-1 min-w-0 lg:min-h-60 lg:self-stretch">
@@ -482,11 +510,11 @@ function DividendForecastWidget({ forecast, month, onMonthChange, privacyHidden 
             {item.label && <span className="block text-xs text-slate-600">{item.label}</span>}
           </div>
           <span className="text-xs text-slate-600"><DividendPaymentDate value={item.paymentDate!} /></span>
-          <strong className="whitespace-nowrap text-right text-sm text-slate-900">{currency(item.estimatedMonthlyAmount!)}</strong>
+          <strong className="whitespace-nowrap text-right text-sm text-slate-900">{paymentValue(item)}</strong>
         </div>)}
       </div>
-      <DividendPaymentTable items={orderedItems} currency={currency} />
-      <DividendPaymentTable items={orderedItems} currency={currency} sideBySide />
+      <DividendPaymentTable items={orderedItems} paymentValue={paymentValue} />
+      <DividendPaymentTable items={orderedItems} paymentValue={paymentValue} sideBySide />
     </> : <p className="mt-4 text-sm leading-6 text-slate-600">Nenhum pagamento com valor e data informados neste mês.</p>}
     </div>
     {orderedItems.length > initialMobileDividendCount && <button type="button" aria-expanded={allDividendsVisible} onClick={() => setAllDividendsVisible(current => !current)} className="mt-2 min-h-11 rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-700 transition hover:border-amber-400 sm:hidden">{allDividendsVisible ? 'Mostrar menos' : `Ver todos os ${orderedItems.length} rendimentos`}</button>}

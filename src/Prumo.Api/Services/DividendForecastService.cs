@@ -128,10 +128,12 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
                     null, "Sem pagamento informado neste mês", null, null);
             }
         }
+        var stockPaymentsByAsset = stockItems.ToLookup(x => x.AssetId);
         foreach (var position in positions.Where(x => x.Asset is not null))
         {
             var item = items[position.AssetId];
-            if (item.EstimatedMonthlyAmount.HasValue && item.PaymentDate is { } paymentDate && SameMonth(paymentDate, referenceMonth)) continue;
+            if (stockPaymentsByAsset[position.AssetId].Any(x => x.EstimatedMonthlyAmount.HasValue)
+                || (item.EstimatedMonthlyAmount.HasValue && item.PaymentDate is { } paymentDate && SameMonth(paymentDate, referenceMonth))) continue;
             var received = flows.Where(x => x.AssetId == position.AssetId)
                 .Select(x => (Flow: x, LocalDate: DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(x.OccurredAt, "America/Sao_Paulo").DateTime)))
                 .Where(x => SameMonth(x.LocalDate, referenceMonth)).ToList();
@@ -141,8 +143,7 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
                 : item.PaymentDate.HasValue ? item : new DividendForecastItem(position.AssetId, position.Asset!.Ticker, null,
                     position.Quantity <= 0 ? "Sem posição atual" : "Sem pagamento informado neste mês", null, null);
         }
-        var stockPaymentIds = stockItems.Select(x => x.AssetId).ToHashSet();
-        var ordered = items.Values.Where(x => !stockPaymentIds.Contains(x.AssetId)).Concat(stockItems).OrderBy(x => x.PaymentDate is null).ThenBy(x => x.PaymentDate)
+        var ordered = items.Values.Where(x => !stockPaymentsByAsset[x.AssetId].Contains(x)).Concat(stockItems).OrderBy(x => x.PaymentDate is null).ThenBy(x => x.PaymentDate)
             .ThenBy(x => x.Ticker, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.AssetId).ToList();
         return new DividendForecastResponse(decimal.Round(ordered.Sum(x => x.EstimatedMonthlyAmount ?? 0), 2), ordered, now, referenceMonth);
     }
@@ -167,7 +168,7 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
     }
 }
 
-public sealed record DividendForecastComponent(string Type, decimal AmountPerShare, decimal EstimatedAmount, string AmountBasis, decimal? GrossAmountPerShare, string DocumentUrl, DateTimeOffset ReferenceDate);
+public sealed record DividendForecastComponent(string Type, decimal AmountPerShare, decimal? EstimatedAmount, string AmountBasis, decimal? GrossAmountPerShare, string DocumentUrl, DateTimeOffset ReferenceDate);
 public sealed record DividendForecastItem(Guid AssetId, string Ticker, decimal? EstimatedMonthlyAmount, string Source, string? DocumentUrl, DateTimeOffset? ReferenceDate, DateOnly? PaymentDate = null, IReadOnlyList<DividendForecastComponent>? Components = null);
 public sealed record DividendForecastResponse(decimal EstimatedMonthlyAmount, IReadOnlyList<DividendForecastItem> Items, DateTimeOffset GeneratedAt, DateOnly ReferenceMonth);
 public sealed record StockDistributionEvidence(StockDividendNotice Notice, Document Document, string Source);
@@ -271,11 +272,11 @@ public static partial class DividendForecastCalculator
             })
             .Where(x => x.Evidence.Notice.PaymentDate.Year == referenceMonth.Year && x.Evidence.Notice.PaymentDate.Month == referenceMonth.Month)
             .Select(x => (x.Evidence, Quantity: quantityOn is null ? position.Quantity : quantityOn(position, x.BaseDate)))
-            .Where(x => x.Quantity is > 0);
+            .Where(x => x.Quantity is null or > 0);
         return unique.GroupBy(x => x.Evidence.Notice.PaymentDate).OrderBy(x => x.Key).Select(group => {
             var entries = group.OrderBy(x => x.Evidence.Notice.Type).ToList();
             var first = entries[0].Evidence;
-            var components = entries.Select(x => BuildStockComponent(x.Evidence, x.Quantity!.Value)).ToList();
+            var components = entries.Select(x => BuildStockComponent(x.Evidence, x.Quantity)).ToList();
             var source = entries.All(x => x.Evidence.Notice.Type == StockDistributionType.Dividend) ? first.Source
                 : first.Source + " · " + string.Join(" + ", components.Select(x => x.Type + (x.AmountBasis switch
                 {
@@ -284,12 +285,13 @@ public static partial class DividendForecastCalculator
                     nameof(StockDistributionAmountBasis.Gross) => " (bruto)",
                     _ => ""
                 })).Distinct());
-            return new DividendForecastItem(position.AssetId, position.Asset.Ticker, components.Sum(x => x.EstimatedAmount), source,
+            var estimatedAmount = components.Any(x => x.EstimatedAmount.HasValue) ? components.Sum(x => x.EstimatedAmount) : null;
+            return new DividendForecastItem(position.AssetId, position.Asset.Ticker, estimatedAmount, source,
                 first.Document.SourceUrl, first.Document.PublishedAt, group.Key, components);
         }).ToList();
     }
 
-    private static DividendForecastComponent BuildStockComponent(StockDistributionEvidence evidence, decimal quantity)
+    private static DividendForecastComponent BuildStockComponent(StockDistributionEvidence evidence, decimal? quantity)
     {
         var notice = evidence.Notice;
         var amount = notice.AmountPerShare;
@@ -304,7 +306,8 @@ public static partial class DividendForecastCalculator
             amount *= 0.825m;
             basis = StockDistributionAmountBasis.EstimatedNet;
         }
-        return new(notice.Type == StockDistributionType.Jcp ? "JCP" : "Dividendos", amount, decimal.Round(amount * quantity, 2),
+        return new(notice.Type == StockDistributionType.Jcp ? "JCP" : "Dividendos", amount,
+            quantity is { } knownQuantity ? decimal.Round(amount * knownQuantity, 2) : null,
             basis.ToString(), notice.GrossAmountPerShare, evidence.Document.SourceUrl, evidence.Document.PublishedAt);
     }
 
