@@ -99,10 +99,10 @@
     padding: 0 0 0 .75rem;
   }
   .dashboard-overview .portfolio-overview-header > div:last-child p:first-child { font-size: .75rem; line-height: 1.25rem; }
-  .dashboard-overview > .grid > article:first-child > .portfolio-overview-header > div:last-child p:last-child { font-size: clamp(1.125rem, 5vw, 1.5rem); line-height: 1.75rem; white-space: nowrap; }
-  .dashboard-overview > .grid > article:first-child > div { padding: 1rem 1.25rem; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
-  .dashboard-overview > .grid > article:first-child > div > div:nth-child(2) { grid-column: 1; grid-row: 2; justify-content: flex-start; }
-  .dashboard-overview > .grid > article:first-child > div > div:nth-child(3) { margin-top: 0; }
+  .dashboard-overview .portfolio-allocation-card > .portfolio-overview-header > div:last-child p:last-child { font-size: clamp(1.125rem, 5vw, 1.5rem); line-height: 1.75rem; white-space: nowrap; }
+  .dashboard-overview .portfolio-allocation-card > div { padding: 1rem 1.25rem; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+  .dashboard-overview .portfolio-allocation-card > div > div:nth-child(2) { grid-column: 1; grid-row: 2; justify-content: flex-start; }
+  .dashboard-overview .portfolio-allocation-card > div > div:nth-child(3) { margin-top: 0; }
   .dividend-forecast { padding: 1.25rem; }
   .dividend-forecast > div:first-child { flex-direction: row; flex-wrap: wrap; align-items: center; gap: .75rem; }
   .dividend-forecast nav { flex-shrink: 0; margin-right: 0; gap: .25rem; }

@@ -1,5 +1,5 @@
 import { LoadingState } from '../components/LoadingState'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -10,6 +10,13 @@ import { analysisTone, importanceLabels, newsPreview } from '../utils/documentAn
 import { DocumentAnalysisContent } from '../components/DocumentAnalysisContent'
 import { MonthSwitcher } from '../components/MonthSwitcher'
 const contributionApiUrl = apiBaseUrl
+const dashboardMobileQuery = '(width < 40rem)'
+
+function subscribeToDashboardWidth(onChange: () => void) {
+  const mediaQuery = window.matchMedia(dashboardMobileQuery)
+  mediaQuery.addEventListener('change', onChange)
+  return () => mediaQuery.removeEventListener('change', onChange)
+}
 
 type Position = {
   id: string
@@ -181,7 +188,7 @@ function RadarCard({ items, portfolioId }: { items: DashboardAssessment[]; portf
   const [visibleCount, setVisibleCount] = useState(3)
   const queryClient = useQueryClient()
   const statusMutation = useMutation({ mutationFn: (id: string) => fetch(`${contributionApiUrl}/api/radar/${id}/status?portfolioId=${portfolioId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'Closed' }) }).then(response => { if (!response.ok) throw new Error('Não foi possível atualizar o Radar.'); return response }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['dashboard', portfolioId] }); void queryClient.invalidateQueries({ queryKey: ['radar', portfolioId] }); setSelectedItem(null) } })
-  return <article className="order-2 min-w-0 self-start rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+  return <article className="min-w-0 self-start rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
     <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700">Radar</p>
     {items.length === 0 ? <div className="mt-4 rounded-2xl bg-emerald-50 p-4 text-emerald-950">
       <div className="flex items-start gap-3"><FontAwesomeIcon icon={faCircleCheck} className="mt-1 text-emerald-600" /><div><strong>Tudo tranquilo por aqui.</strong><p className="mt-1 text-sm leading-6 text-emerald-800">Nenhum acontecimento recente exige sua atenção.</p></div></div>
@@ -305,7 +312,7 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
   const items = [...new Map([...initialItems, ...(news.data?.pages.flatMap(page => page.items) ?? [])].map(item => [item.documentId ?? item.assessmentId, item])).values()]
   const hasMore = news.data ? news.hasNextPage : totalItems > initialItems.length
   const [selectedItem, setSelectedItem] = useState<DashboardAssessment | null>(null)
-  return <article className="order-3 min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+  return <article className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
     <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700">Últimas notícias</p>
     {items.length === 0 ? <p className="mt-5 rounded-2xl bg-stone-50 p-5 text-sm text-slate-500">Nenhum documento recente para consultar.</p> : <div className="mt-4 divide-y divide-slate-100">
       {items.map(item => {
@@ -471,7 +478,7 @@ function DividendForecastWidget({ forecast, month, onMonthChange, privacyHidden 
       })) : [{ ...item, key, label: '' }]
     })
   const total = currency(forecast.data?.estimatedMonthlyAmount ?? 0)
-  return <div className="relative order-1 min-w-0 lg:min-h-60 lg:self-stretch">
+  return <div className="relative min-w-0 lg:min-h-60 lg:self-stretch">
     <article className="dividend-forecast flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white p-4 shadow-sm lg:absolute lg:inset-0 lg:py-2">
     <div className="flex shrink-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700">Rendimentos</p>
@@ -503,7 +510,7 @@ function PortfolioAllocationCard({ data, privacyHidden = false }: { data: Dashbo
   const deviations = data.portfolioHealthSummary?.allocationDeviations ?? []
   const money = privacyHidden ? 'R$ ••••••' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(data.totalValue)
 
-  return <article className="order-1 min-w-0 self-start overflow-hidden rounded-[1.75rem] border border-slate-200 bg-white shadow-sm">
+  return <article className="portfolio-allocation-card min-w-0 self-start overflow-hidden rounded-[1.75rem] border border-slate-200 bg-white shadow-sm">
     <header className="portfolio-overview-header px-5 py-4 text-white sm:px-6 sm:py-5">
       <div className="flex items-center justify-between gap-4"><p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-400">Carteira</p><div className="flex items-center gap-3"><span className="hidden text-xs text-[#a9bfdf] sm:inline">{data.portfolioOverview?.lastPortfolioUpdate ? `Carteira atualizada em ${formatDateTime(data.portfolioOverview.lastPortfolioUpdate)}` : ''}</span></div></div>
       <div className="mt-7 grid gap-5 sm:grid-cols-[3fr_1.1fr]"><div><p className="text-sm text-[#8ca9cd]">Patrimônio da carteira</p><p className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">{money}</p></div><div className="border-t border-slate-700 pt-4 sm:border-l sm:border-t-0 sm:pl-6 sm:pt-0"><p className="text-sm text-[#8ca9cd]">Ativos na carteira</p><p className="mt-2 text-3xl font-bold sm:text-4xl">{privacyHidden ? '••••' : data.positionCount}</p></div></div>
@@ -515,6 +522,7 @@ function PortfolioAllocationCard({ data, privacyHidden = false }: { data: Dashbo
 }
 
 export function DashboardOverview({ dashboard, activePortfolio, portfoliosLoading = false, portfoliosError = false, retryPortfolios, privacyHidden = false }: DashboardOverviewProps) {
+  const isMobile = useSyncExternalStore(subscribeToDashboardWidth, () => window.matchMedia(dashboardMobileQuery).matches, () => false)
   const [month, setMonth] = useState(() => `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()).slice(0, 7)}-01`)
   const portfolioId = activePortfolio?.id
   const forecast = useQuery({
@@ -537,15 +545,21 @@ export function DashboardOverview({ dashboard, activePortfolio, portfoliosLoadin
   const data = dashboard.data
   if (data.positionCount === 0) return <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6"><div className="rounded-[1.75rem] border border-amber-200 bg-amber-50 p-7 sm:p-9"><p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700">Primeiros passos</p><h1 className="mt-3 text-3xl font-semibold tracking-tight">Sua carteira começa aqui.</h1><p className="mt-3 max-w-xl text-sm leading-6 text-slate-700">Importe seu relatório consolidado da B3 para o Prumo entender seus investimentos.</p><Link to="/portfolio" className="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white">Importar carteira <FontAwesomeIcon icon={faArrowRight} /></Link></div></section>
 
+  const finances = <Fragment key="finances">
+    <PortfolioAllocationCard data={data} privacyHidden={privacyHidden} />
+    <DividendForecastWidget key={activePortfolio.id} forecast={forecast} month={month} onMonthChange={setMonth} privacyHidden={privacyHidden} />
+  </Fragment>
+  const updates = <Fragment key="updates">
+    <div className="min-w-0 lg:col-span-2"><RadarCard items={data.attentionNow ?? []} portfolioId={activePortfolio.id} /></div>
+    <div className="min-w-0 self-start lg:col-span-2"><RecentUpdatesCard items={data.recentUpdates ?? []} totalItems={data.recentUpdatesTotalItems ?? data.recentUpdates?.length ?? 0} portfolioId={activePortfolio.id} /></div>
+  </Fragment>
+
   return <section className="dashboard-overview mx-auto w-full basis-full max-w-358 px-6 pb-12 pt-6">
     <header className="mb-7 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
       <div><h1 className="text-3xl font-semibold tracking-tight text-slate-950">Visão geral</h1></div>
     </header>
     <div className="grid w-full min-w-0 items-start gap-4 lg:grid-cols-2">
-      <PortfolioAllocationCard data={data} privacyHidden={privacyHidden} />
-      <DividendForecastWidget key={activePortfolio.id} forecast={forecast} month={month} onMonthChange={setMonth} privacyHidden={privacyHidden} />
-      <div className="order-2 min-w-0 lg:col-span-2"><RadarCard items={data.attentionNow ?? []} portfolioId={activePortfolio.id} /></div>
-      <div className="order-3 min-w-0 self-start lg:col-span-2"><RecentUpdatesCard items={data.recentUpdates ?? []} totalItems={data.recentUpdatesTotalItems ?? data.recentUpdates?.length ?? 0} portfolioId={activePortfolio.id} /></div>
+      {isMobile ? [updates, finances] : [finances, updates]}
     </div>
   </section>
 }
