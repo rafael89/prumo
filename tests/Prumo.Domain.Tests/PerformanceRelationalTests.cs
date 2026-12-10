@@ -76,6 +76,7 @@ public sealed class PerformanceRelationalTests
             var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>((await new PortfoliosController(db).GetDashboard(portfolio.Id, cancellationToken: TestContext.Current.CancellationToken)).Result).Value);
             Assert.Equal(5, dashboard.RecentUpdates!.Count);
             Assert.Equal(30, dashboard.RecentUpdatesTotalItems);
+            Assert.All(dashboard.RecentUpdates!, item => Assert.Equal("Event", item.EventSummary));
             Assert.Single((await db.Portfolios.WithContributionFinancials(db).SingleAsync(TestContext.Current.CancellationToken)).Positions.Single().Asset!.FundamentalSnapshots);
 
             var ct = TestContext.Current.CancellationToken;

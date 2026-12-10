@@ -133,8 +133,8 @@ public sealed class PortfoliosController : ControllerBase
             .ThenByDescending(a => a.AttentionPriority).ThenByDescending(a => a.InvestmentEvent!.OccurredAt)
             .ThenByDescending(a => a.GeneratedAt).ThenByDescending(a => a.Id).ToList();
         var portfolioAssetIds = allPositions.Select(position => position.AssetId).ToHashSet();
-        var (newsGroups, recentTotal, headlines) = await ReadNewsAsync(portfolioAssetIds, 0, 5, cancellationToken);
-        var newsIds = newsGroups.SelectMany(group => group).Select(x => x.Id).ToHashSet();
+        var (newsGroups, recentTotal) = await ReadNewsAsync(portfolioAssetIds, 0, 5, cancellationToken);
+        var newsIds = newsGroups.SelectMany(group => group).Select(x => x.Analysis.Id).ToHashSet();
         var requiredCards = attentionRows.Select(x => Card(x.InvestmentEvent!))
             .Concat(rows.Where(x => newsIds.Contains(x.Event.DocumentAnalysisId)).Select(x => x.CardId)).ToHashSet();
         var detailIds = rows.Where(x => requiredCards.Contains(x.CardId)).Select(x => x.Assessment.Id).ToArray();
@@ -144,7 +144,7 @@ public sealed class PortfoliosController : ControllerBase
         var detailsById = details.ToDictionary(x => x.Id);
         var eventsByDocument = details.GroupBy(x => Card(x.InvestmentEvent!)).ToDictionary(g => g.Key, BuildDashboardEvents);
         var attention = attentionRows.Select(a => CreateDashboardAssessment(detailsById[a.Id], eventsByDocument.GetValueOrDefault(Card(a.InvestmentEvent!)))).ToList();
-        var recent = BuildNews(newsGroups, details, headlines);
+        var recent = BuildNews(newsGroups, details);
         var primaryNeed = health.CapitalNeeds.OrderBy(x => x.PriorityOrder).FirstOrDefault();
         return Ok(new DashboardResponse(
             portfolio.Id,
@@ -166,8 +166,8 @@ public sealed class PortfoliosController : ControllerBase
         if (portfolio is null) return NotFound();
         var ids = portfolio.Positions.Select(x => x.AssetId).ToHashSet();
         var offset = initialOffset + (long)(page - 1) * pageSize;
-        var (newsGroups, total, headlines) = await ReadNewsAsync(ids, offset, pageSize, cancellationToken);
-        var analysisIds = newsGroups.SelectMany(group => group).Select(x => x.Id).ToArray();
+        var (newsGroups, total) = await ReadNewsAsync(ids, offset, pageSize, cancellationToken);
+        var analysisIds = newsGroups.SelectMany(group => group).Select(x => x.Analysis.Id).ToArray();
         var assessments = await dbContext.PortfolioAssessments.AsNoTracking().AsSplitQuery()
             .Include(a => a.InvestmentEvent!).ThenInclude(e => e.AffectedAssets)
             .Include(a => a.InvestmentEvent!).ThenInclude(e => e.Evidence)
@@ -177,10 +177,12 @@ public sealed class PortfoliosController : ControllerBase
         var targets = await dbContext.TargetAllocations.AsNoTracking().Where(x => x.PortfolioId == portfolioId).ToListAsync(cancellationToken);
         var refreshed = await currentAssessmentService.EnsureFreshAsync(portfolio, targets, assessments, cancellationToken);
         var remainingTotal = Math.Max(0, total - initialOffset);
-        return Ok(new Prumo.Api.Models.PaginatedResponse<DashboardAssessment>(BuildNews(newsGroups, refreshed, headlines), page, pageSize, remainingTotal, (int)Math.Ceiling(remainingTotal / (double)pageSize)));
+        return Ok(new Prumo.Api.Models.PaginatedResponse<DashboardAssessment>(BuildNews(newsGroups, refreshed), page, pageSize, remainingTotal, (int)Math.Ceiling(remainingTotal / (double)pageSize)));
     }
 
-    private async Task<(List<DocumentAnalysis[]> Groups, int Total, IReadOnlyDictionary<Guid, string> Headlines)> ReadNewsAsync(
+    private sealed record NewsDocument(DocumentAnalysis Analysis, string? Headline, string? EventSummary);
+
+    private async Task<(List<NewsDocument[]> Groups, int Total)> ReadNewsAsync(
         HashSet<Guid> assetIds, long offset, int pageSize, CancellationToken cancellationToken)
     {
         var query = dbContext.DocumentAnalyses.AsNoTracking()
@@ -224,32 +226,39 @@ public sealed class PortfoliosController : ControllerBase
         var pageGroups = pageIds.Select(id => reportGroups.GetValueOrDefault(id) ?? new[] { id }).ToList();
         var analysisIds = pageGroups.SelectMany(group => group).ToArray();
         var analyses = await dbContext.DocumentAnalyses.AsNoTracking().Where(a => analysisIds.Contains(a.Id))
-            .Include(a => a.Document!).ThenInclude(d => d.Asset).ToListAsync(cancellationToken);
-        var analysesById = analyses.ToDictionary(a => a.Id);
-        return (pageGroups.Select(group => group.Where(analysesById.ContainsKey).Select(id => analysesById[id]).ToArray())
-            .Where(group => group.Length > 0).ToList(), total, headlines);
+            .Include(a => a.Document!).ThenInclude(d => d.Asset)
+            .Select(a => new
+            {
+                Analysis = a,
+                EventSummaries = dbContext.InvestmentEvents.Where(e => e.DocumentAnalysisId == a.Id).OrderBy(e => e.Id)
+                    .Select(e => e.Summary).Take(2).ToList()
+            }).ToListAsync(cancellationToken);
+        var documentsById = analyses.ToDictionary(x => x.Analysis.Id, x => new NewsDocument(
+            x.Analysis, headlines.GetValueOrDefault(x.Analysis.Id), x.EventSummaries.Count == 1 ? x.EventSummaries[0] : null));
+        return (pageGroups.Select(group => group.Where(documentsById.ContainsKey).Select(id => documentsById[id]).ToArray())
+            .Where(group => group.Length > 0).ToList(), total);
     }
 
     private static DocumentType ResolveNewsDocumentType(DocumentType storedType, string? sourceType)
         => storedType == DocumentType.Other ? DocumentClassificationPolicy.Map(null, sourceType, null) : storedType;
 
-    private static List<DashboardAssessment> BuildNews(IReadOnlyList<DocumentAnalysis[]> groups, IReadOnlyList<PortfolioAssessment> assessments,
-        IReadOnlyDictionary<Guid, string> headlines)
+    private static List<DashboardAssessment> BuildNews(IReadOnlyList<NewsDocument[]> groups, IReadOnlyList<PortfolioAssessment> assessments)
     {
         var byAnalysis = assessments.Where(a => a.InvestmentEvent is not null).GroupBy(a => RadarEventPolicy.CardId(a.InvestmentEvent!))
             .Select(RadarAssessmentSelector.SelectRepresentative).GroupBy(a => a.InvestmentEvent!.DocumentAnalysisId)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.GeneratedAt).ThenByDescending(a => a.Id).First());
         var events = assessments.Where(a => a.InvestmentEvent is not null).GroupBy(a => RadarEventPolicy.CardId(a.InvestmentEvent!)).ToDictionary(g => g.Key, BuildDashboardEvents);
-        DashboardAssessment BuildDocument(DocumentAnalysis a)
+        DashboardAssessment BuildDocument(NewsDocument document)
         {
-            var news = byAnalysis.TryGetValue(a.Id, out var assessment)
+            var (analysis, headline, eventSummary) = document;
+            var news = byAnalysis.TryGetValue(analysis.Id, out var assessment)
                 ? CreateDashboardAssessment(assessment, events.GetValueOrDefault(RadarEventPolicy.CardId(assessment.InvestmentEvent!)))
-                    with { DocumentId = a.DocumentId, DocumentImportance = a.Importance.ToString() }
-                : CreateDashboardDocument(a);
+                    with { DocumentId = analysis.DocumentId, DocumentImportance = analysis.Importance.ToString() }
+                : CreateDashboardDocument(analysis);
             return news with
             {
-                EventSummary = headlines.GetValueOrDefault(a.Id, a.Summary),
-                IsDistributionNotice = FiiDistributionNoticeParser.IsNotice(a.Document?.SourceCategory, a.Document?.SourceType)
+                EventSummary = headline ?? (news.HasRadarAssessment ? news.EventSummary : eventSummary ?? analysis.Summary),
+                IsDistributionNotice = FiiDistributionNoticeParser.IsNotice(analysis.Document?.SourceCategory, analysis.Document?.SourceType)
             };
         }
 
@@ -258,12 +267,12 @@ public sealed class PortfoliosController : ControllerBase
             var first = BuildDocument(group[0]);
             if (group.Length == 1) return first;
 
-            var document = group[0].Document!;
+            var document = group[0].Analysis.Document!;
             return first with
             {
                 Asset = document.Asset!.Ticker,
                 OccurredAt = document.PublishedAt,
-                DocumentImportance = group.Min(a => a.Importance).ToString(),
+                DocumentImportance = group.Min(item => item.Analysis.Importance).ToString(),
                 DocumentType = ResolveNewsDocumentType(document.DocumentType, document.SourceType),
                 GroupedDocuments = new[] { first }.Concat(group.Skip(1).Select(BuildDocument)).ToArray()
             };

@@ -137,7 +137,7 @@ public sealed class DashboardRegressionTests
         db.AddRange(portfolio, asset, otherAsset);
         var publication = new DateTimeOffset(2026, 12, 3, 18, 0, 0, TimeSpan.Zero);
 
-        Document AddReport(Asset fund, DocumentType type, DateTimeOffset date, string summary, string? sourceType = null)
+        Document AddReport(Asset fund, DocumentType type, DateTimeOffset date, string summary, string? sourceType = null, string? eventSummary = null)
         {
             var id = Guid.NewGuid().ToString();
             var document = new Document(fund.Id, type, date, "CVM/FNET", id, $"https://example.test/{id}", id, sourceType: sourceType);
@@ -145,11 +145,14 @@ public sealed class DashboardRegressionTests
             var analysis = new DocumentAnalysis(job.Id, document.Id, "test", "test", AnalysisImportance.Informative,
                 AnalysisClassification.Other, false, SuggestedAction.NoAction, summary, "Impacto", "Carteira", [fund.Ticker], 1m, "{}");
             db.AddRange(document, job, analysis);
+            if (eventSummary is not null)
+                db.Add(new InvestmentEvent(analysis.Id, InvestmentEventType.Other, date, eventSummary, []));
             return document;
         }
 
+        const string eventSummary = "O fundo terminou o mês com vacância de 2%.";
         var monthly = Enumerable.Range(0, 6).Select(i => AddReport(asset, i == 5 ? DocumentType.MonthlyReport : DocumentType.Other,
-            publication.AddMinutes(-i), $"Informe da competência {9 - i}/2026", "Informe Mensal Estruturado")).ToArray();
+            publication.AddMinutes(-i), $"Informe da competência {9 - i}/2026", "Informe Mensal Estruturado", i == 5 ? eventSummary : null)).ToArray();
         var quarterly = AddReport(asset, DocumentType.Other, publication.AddHours(1), "Informe do segundo trimestre", "Informe Trimestral Estruturado");
         var earlierQuarterly = AddReport(asset, DocumentType.QuarterlyReport, publication.AddHours(-2), "Informe do primeiro trimestre");
         var communication = AddReport(asset, DocumentType.Communication, publication.AddHours(-3), "Comunicado");
@@ -173,6 +176,10 @@ public sealed class DashboardRegressionTests
         Assert.Equal(DocumentType.MonthlyReport, second.Items[0].DocumentType);
         Assert.Equal(monthly.Select(document => (Guid?)document.Id), second.Items[0].GroupedDocuments!.Select(item => item.DocumentId));
         Assert.Equal(6, second.Items[0].GroupedDocuments!.Select(item => item.EventSummary).Distinct().Count());
+        var reportWithEvent = Assert.Single(second.Items[0].GroupedDocuments!, item => item.DocumentId == monthly[5].Id);
+        Assert.Equal(eventSummary, reportWithEvent.EventSummary);
+        Assert.False(reportWithEvent.HasRadarAssessment);
+        Assert.Equal("Informe da competência 9/2026", second.Items[0].GroupedDocuments![0].EventSummary);
         Assert.Equal(first.TotalItems, dashboard.RecentUpdatesTotalItems);
         Assert.Equal(new Guid?[] { quarterly.Id, monthly[0].Id, communication.Id, otherFund.Id, previousDay.Id },
             dashboard.RecentUpdates!.Select(item => item.DocumentId));

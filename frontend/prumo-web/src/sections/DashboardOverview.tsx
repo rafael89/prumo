@@ -325,14 +325,14 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
             <ul className="mb-3 ml-2 space-y-1 border-l border-slate-200 pl-3">
               {documents.map(document => <li key={document.documentId ?? document.assessmentId}>
                 <button type="button" onClick={() => setSelectedItem(document)} className="w-full rounded-lg px-2 py-2 text-left text-sm leading-5 text-slate-700 transition hover:bg-stone-50">
-                  {newsPreview(document.eventSummary)}
+                  <span className="block truncate">{newsPreview(document.eventSummary)}</span>
                 </button>
               </li>)}
             </ul>
           </details>
         }
         const content = <>
-          <span className="min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 text-slate-950 sm:line-clamp-1">
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold leading-5 text-slate-950">
             {item.isDistributionNotice ? <span className="mr-2 text-emerald-700" title="Rendimentos e amortizações">
               <FontAwesomeIcon icon={faDollarSign} aria-hidden="true" className="mr-1.5" />
               <span className="sr-only">Rendimentos e amortizações. </span>{item.asset}
