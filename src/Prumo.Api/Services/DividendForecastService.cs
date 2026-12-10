@@ -37,15 +37,23 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
             .Where(x => x.PortfolioId == portfolioId && distributionAssetIds.Contains(x.AssetId) && x.RecordedAt < monthEnd)
             .OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.Id).ToListAsync(ct))
             .ToLookup(x => x.AssetId);
-        decimal? QuantityOn(PortfolioPosition position, DateOnly? baseDate)
-            => baseDate is { } date
-                ? quantityHistory[position.AssetId].FirstOrDefault(x =>
-                    DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.RecordedAt, timeZone).DateTime) <= date)?.Quantity
-                : position.Quantity;
         var flows = await db.PortfolioCashFlows.AsNoTracking()
             .Where(x => x.PortfolioId == portfolioId && x.Type == PortfolioCashFlowType.Income
                 && x.OccurredAt >= monthStart && x.OccurredAt < monthEnd && x.OccurredAt <= now)
             .ToListAsync(ct);
+        var assetsWithIncome = flows.Select(x => x.AssetId).ToHashSet();
+        decimal? QuantityOn(PortfolioPosition position, DateOnly? baseDate)
+        {
+            if (baseDate is not { } date) return position.Quantity;
+
+            var historicalQuantity = quantityHistory[position.AssetId].FirstOrDefault(x =>
+                DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.RecordedAt, timeZone).DateTime) <= date)?.Quantity;
+            if (historicalQuantity.HasValue) return historicalQuantity;
+
+            // An estimate using the current position must not replace income already recorded for the month.
+            return stockIds.Contains(position.AssetId) && position.Quantity > 0 && !assetsWithIncome.Contains(position.AssetId)
+                ? position.Quantity : null;
+        }
         var events = distributionAssetIds.Length == 0 ? [] : await db.InvestmentEvents.AsNoTracking()
             .AsSplitQuery().Include(x => x.AffectedAssets).Include(x => x.DocumentAnalysis!).ThenInclude(x => x.Document)
             .Where(x => x.CreatedAt <= now && x.DocumentAnalysis!.Document!.PublishedAt <= now

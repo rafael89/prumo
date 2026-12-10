@@ -182,7 +182,7 @@ public sealed class DividendForecastTests
     public async Task Different_base_dates_preserve_separate_payments_on_the_same_day(bool hasFirstQuantity)
     {
         await using var db = CreateDb();
-        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 100);
+        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 120);
         var date = CurrentMonthDate(20).AddMonths(-1);
         if (hasFirstQuantity)
             db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(date.AddDays(-10)), 100));
@@ -191,10 +191,10 @@ public sealed class DividendForecastTests
         AddDistribution(db, asset, $"JCP: R$ 0,25 por ação. Data-base: {date.AddDays(-5):dd/MM/yyyy}. Pagamento em {date:dd/MM/yyyy}.", DateTimeOffset.UtcNow.AddDays(-1));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         var result = await new DividendForecastService(db).GetAsync(portfolio.Id, TestContext.Current.CancellationToken, date);
-        Assert.Equal(hasFirstQuantity ? 75m : 25m, result!.EstimatedMonthlyAmount);
+        Assert.Equal(hasFirstQuantity ? 75m : 85m, result!.EstimatedMonthlyAmount);
         var components = Assert.Single(result.Items).Components!;
         Assert.Equal(2, components.Count);
-        Assert.Equal(hasFirstQuantity ? 50m : (decimal?)null, Assert.Single(components, x => x.AmountPerShare == 0.50m).EstimatedAmount);
+        Assert.Equal(hasFirstQuantity ? 50m : 60m, Assert.Single(components, x => x.AmountPerShare == 0.50m).EstimatedAmount);
         Assert.Equal(25m, Assert.Single(components, x => x.AmountPerShare == 0.25m).EstimatedAmount);
     }
 
@@ -708,7 +708,7 @@ public sealed class DividendForecastTests
     public async Task Taesa_unit_receives_the_announced_dividend_and_estimated_net_jcp(bool hasQuantityHistory)
     {
         await using var db = CreateDb();
-        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 400, "TAEE11");
+        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, hasQuantityHistory ? 300 : 400, "TAEE11");
         var month = new DateOnly(2026, 11, 1);
         if (hasQuantityHistory)
             db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(new DateOnly(2026, 8, 14)), 400));
@@ -728,21 +728,21 @@ public sealed class DividendForecastTests
 
         var item = Assert.Single(result!.Items);
         Assert.Equal(new DateOnly(2026, 11, 26), item.PaymentDate);
-        Assert.Equal(hasQuantityHistory ? 214.94m : (decimal?)null, item.EstimatedMonthlyAmount);
-        Assert.Equal(hasQuantityHistory ? 214.94m : 0m, result.EstimatedMonthlyAmount);
+        Assert.Equal(214.94m, item.EstimatedMonthlyAmount);
+        Assert.Equal(214.94m, result.EstimatedMonthlyAmount);
         Assert.Equal("https://source/distribution", item.DocumentUrl);
         Assert.Collection(item.Components!,
             dividend =>
             {
                 Assert.Equal("Dividendos", dividend.Type);
                 Assert.Equal(0.24076375464m, dividend.AmountPerShare);
-                Assert.Equal(hasQuantityHistory ? 96.31m : (decimal?)null, dividend.EstimatedAmount);
+                Assert.Equal(96.31m, dividend.EstimatedAmount);
                 Assert.Equal(item.DocumentUrl, dividend.DocumentUrl);
             },
             jcp =>
             {
                 Assert.Equal("JCP", jcp.Type);
-                Assert.Equal(hasQuantityHistory ? 118.63m : (decimal?)null, jcp.EstimatedAmount);
+                Assert.Equal(118.63m, jcp.EstimatedAmount);
                 Assert.Equal("EstimatedNet", jcp.AmountBasis);
                 Assert.Equal(0.35947457988m, jcp.GrossAmountPerShare);
                 Assert.Equal(0.35947457988m * 0.825m, jcp.AmountPerShare);
@@ -756,7 +756,7 @@ public sealed class DividendForecastTests
     public async Task Petrobras_relevant_fact_assigns_each_installment_to_its_payment_month(bool hasQuantityHistory)
     {
         await using var db = CreateDb();
-        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 200, "PETR4");
+        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, hasQuantityHistory ? 300 : 200, "PETR4");
         var month = new DateOnly(2026, 11, 1);
         if (hasQuantityHistory)
             db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(new DateOnly(2026, 8, 21)), 200));
@@ -781,35 +781,36 @@ public sealed class DividendForecastTests
         Assert.Equal("JCP", novemberJcp.Type);
         Assert.Equal("https://source/distribution", novemberJcp.DocumentUrl);
         Assert.Equal(0.67407131m, novemberJcp.GrossAmountPerShare);
-        Assert.Equal(hasQuantityHistory ? 111.22m : (decimal?)null, novemberJcp.EstimatedAmount);
-        Assert.Equal(hasQuantityHistory ? 111.22m : 0m, november.EstimatedMonthlyAmount);
+        Assert.Equal(111.22m, novemberJcp.EstimatedAmount);
+        Assert.Equal(111.22m, november.EstimatedMonthlyAmount);
         var decemberPayment = Assert.Single(december!.Items);
         Assert.Equal(new DateOnly(2026, 12, 21), decemberPayment.PaymentDate);
-        Assert.Equal(hasQuantityHistory ? 127.72m : 0m, december.EstimatedMonthlyAmount);
+        Assert.Equal(127.72m, december.EstimatedMonthlyAmount);
         Assert.Collection(decemberPayment.Components!,
             dividend =>
             {
                 Assert.Equal("Dividendos", dividend.Type);
                 Assert.Equal(0.47156696m, dividend.AmountPerShare);
-                Assert.Equal(hasQuantityHistory ? 94.31m : (decimal?)null, dividend.EstimatedAmount);
+                Assert.Equal(94.31m, dividend.EstimatedAmount);
             },
             jcp =>
             {
                 Assert.Equal("JCP", jcp.Type);
                 Assert.Equal(0.20250435m, jcp.GrossAmountPerShare);
-                Assert.Equal(hasQuantityHistory ? 33.41m : (decimal?)null, jcp.EstimatedAmount);
+                Assert.Equal(33.41m, jcp.EstimatedAmount);
             });
     }
 
     [Theory]
-    [InlineData(AssetClass.Fii, true)]
-    [InlineData(AssetClass.Fii, false)]
-    [InlineData(AssetClass.BrazilianStock, false)]
-    public async Task Unknown_quantity_on_base_date_does_not_use_todays_position(AssetClass assetClass, bool officialFiiNotice)
+    [InlineData(AssetClass.Fii, true, 200)]
+    [InlineData(AssetClass.Fii, false, 200)]
+    [InlineData(AssetClass.BrazilianStock, false, 200)]
+    [InlineData(AssetClass.BrazilianStock, false, 0)]
+    public async Task Missing_base_date_quantity_preserves_announcements_and_recorded_income(AssetClass assetClass, bool officialFiiNotice, int currentQuantity)
     {
         await using var db = CreateDb();
         var ct = TestContext.Current.CancellationToken;
-        var (portfolio, asset) = await Seed(db, assetClass, 200);
+        var (portfolio, asset) = await Seed(db, assetClass, currentQuantity);
         var month = CurrentMonthDate(1).AddMonths(-1);
         var baseDate = month.AddDays(9);
         var payment = month.AddDays(24);
@@ -824,9 +825,10 @@ public sealed class DividendForecastTests
 
         var service = new DividendForecastService(db);
         var result = await service.GetAsync(portfolio.Id, ct, month);
-        Assert.Equal(0m, result!.EstimatedMonthlyAmount);
+        var expectedEstimate = assetClass == AssetClass.BrazilianStock && currentQuantity > 0 ? (decimal?)currentQuantity : null;
+        Assert.Equal(expectedEstimate ?? 0m, result!.EstimatedMonthlyAmount);
         var announcement = Assert.Single(result.Items);
-        Assert.Null(announcement.EstimatedMonthlyAmount);
+        Assert.Equal(expectedEstimate, announcement.EstimatedMonthlyAmount);
         Assert.Equal(payment, announcement.PaymentDate);
 
         AddIncome(db, portfolio.Id, asset.Id, 35m, LocalNoon(payment));
