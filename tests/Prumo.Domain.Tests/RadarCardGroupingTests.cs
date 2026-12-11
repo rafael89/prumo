@@ -28,6 +28,32 @@ public sealed class RadarCardGroupingTests
     }
 
     [Fact]
+    public void Fii_incorporation_requires_matching_parties_stage_and_compatible_effective_dates()
+    {
+        var completion = Source("Incorporação do LVBI11 pelo HGLG com efetivação em 14/12/2026 e conversão de cotas em 17/12/2026.",
+            InvestmentEventType.CorporateAction) with { AssetType = AssetType.Fii, IssuerTicker = "LVBI11" };
+        var otherIssuer = completion with { AssetId = Guid.NewGuid(), IssuerTicker = "HGLG11" };
+        var undated = otherIssuer with { AnalysisId = Guid.NewGuid(), Summary = "Efetivação da incorporação do LVBI11 pelo HGLG11 e emissão de novas cotas." };
+        var sameDate = otherIssuer with { AnalysisId = Guid.NewGuid(), Summary = "Efetivação da incorporação do LVBI11 pelo HGLG11 ao fechamento do mercado em 14 de dezembro de 2026." };
+
+        var separate = new[]
+        {
+            completion with { Summary = completion.Summary.Replace("14/12/2026", "17/12/2026") },
+            otherIssuer with { Summary = "Aprovação da efetivação da incorporação do LVBI11 pelo HGLG11 em 14/12/2026." },
+            otherIssuer with { Summary = "Efetivação da incorporação do VILG11 pelo HGLG11 em 14/12/2026." },
+            completion with { Summary = "Efetivação da incorporação do HGLG11 pelo LVBI11 em 14/12/2026." },
+            completion with { PublishedAt = PublishedAt.AddDays(8) },
+            completion with { AssetId = Guid.NewGuid(), IssuerTicker = "XPIN11" }
+        }.Select(item => item with { AnalysisId = Guid.NewGuid(), PublishedAt = item.PublishedAt.AddHours(2) }).ToArray();
+        var sources = new[] { completion, undated with { PublishedAt = PublishedAt.AddMinutes(1) }, sameDate }.Concat(separate);
+        var cards = RadarCardGrouping.Build(sources);
+
+        Assert.Equal(cards[completion.AnalysisId], cards[sameDate.AnalysisId]);
+        Assert.Equal(cards[completion.AnalysisId], cards[undated.AnalysisId]);
+        Assert.Equal(separate.Length + 1, cards.Values.Distinct().Count());
+    }
+
+    [Fact]
     public void Bbse_repeated_board_disclosures_group_but_other_decisions_are_separate()
     {
         var resignation = Source("Renúncia de membro do Conselho de Administração e eleição de novo membro para o Comitê de Transações com Partes Relacionadas.");

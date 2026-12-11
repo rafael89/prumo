@@ -20,7 +20,8 @@ internal static class RadarCardReader
                 x.InvestmentEvent.DocumentAnalysis!.Document!.AssetId,
                 x.InvestmentEvent.DocumentAnalysis.Document.Asset!.AssetType,
                 x.InvestmentEvent.DocumentAnalysis.Document.PublishedAt,
-                x.InvestmentEvent.EventType, x.InvestmentEvent.Summary)
+                x.InvestmentEvent.EventType, x.InvestmentEvent.Summary,
+                x.InvestmentEvent.DocumentAnalysis.Document.Asset.Ticker)
             }).ToListAsync(ct);
         return RadarCardGrouping.Build(sources.Where(x => x.IsEligible).Select(x => x.Source));
     }

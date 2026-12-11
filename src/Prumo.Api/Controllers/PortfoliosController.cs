@@ -213,17 +213,35 @@ public sealed class PortfoliosController : ControllerBase
                     && a.Document.SourceType != null && a.Document.SourceType.ToUpper().Contains("INFORME"))
             .Select(a => new { a.Id, a.Document!.AssetId, a.Document.DocumentType, a.Document.SourceType, a.Document.PublishedAt })
             .ToListAsync(cancellationToken);
-        var reportGroups = periodicReports
+        var reports = periodicReports
             .Select(a => new { a.Id, a.AssetId, Type = ResolveNewsDocumentType(a.DocumentType, a.SourceType), a.PublishedAt })
             .Where(a => a.Type is DocumentType.MonthlyReport or DocumentType.QuarterlyReport)
+            .ToList();
+        var groups = reports
             .GroupBy(a => (a.AssetId, a.Type, a.PublishedAt.Date))
             .Where(group => group.Count() > 1)
             .ToDictionary(group => group.First().Id, group => group.Select(a => a.Id).ToArray());
-        var groupedMemberIds = reportGroups.Values.SelectMany(group => group.Skip(1)).ToArray();
+        var reportIds = reports.Select(a => a.Id).ToHashSet();
+        var incorporationCandidates = await visible.Where(a => a.Document!.Asset!.AssetType == AssetType.Fii)
+            .Where(a => a.Summary.ToLower().Contains("incorpora") || dbContext.InvestmentEvents.Any(e =>
+                e.DocumentAnalysisId == a.Id && e.Summary.ToLower().Contains("incorpora")))
+            .Select(a => new
+            {
+                a.Id, a.Summary, a.Document!.PublishedAt, a.Document.Asset!.Ticker, a.Document.SourceCategory, a.Document.SourceType,
+                EventSummaries = dbContext.InvestmentEvents.Where(e => e.DocumentAnalysisId == a.Id && e.Summary.ToLower().Contains("incorpora"))
+                    .Select(e => e.Summary).ToList()
+            }).ToListAsync(cancellationToken);
+        var incorporations = FiiIncorporationGrouping.Build(incorporationCandidates
+            .Where(a => !reportIds.Contains(a.Id) && !FiiDistributionNoticeParser.IsNotice(a.SourceCategory, a.SourceType))
+            .SelectMany(a => a.EventSummaries.Prepend(a.Summary).Select(summary => new FiiIncorporationSource(a.Id, a.Ticker, a.PublishedAt, summary))));
+        foreach (var group in incorporationCandidates.Where(a => incorporations.ContainsKey(a.Id)).GroupBy(a => incorporations[a.Id]))
+            groups.Add(group.First().Id, group.Select(a => a.Id).ToArray());
+
+        var groupedMemberIds = groups.Values.SelectMany(group => group.Skip(1)).ToArray();
         var newsRows = visible.Where(a => !groupedMemberIds.Contains(a.Id));
         var total = await newsRows.CountAsync(cancellationToken);
         var pageIds = await newsRows.Skip((int)Math.Min(offset, total)).Take(pageSize).Select(a => a.Id).ToListAsync(cancellationToken);
-        var pageGroups = pageIds.Select(id => reportGroups.GetValueOrDefault(id) ?? new[] { id }).ToList();
+        var pageGroups = pageIds.Select(id => groups.GetValueOrDefault(id) ?? new[] { id }).ToList();
         var analysisIds = pageGroups.SelectMany(group => group).ToArray();
         var analyses = await dbContext.DocumentAnalyses.AsNoTracking().Where(a => analysisIds.Contains(a.Id))
             .Include(a => a.Document!).ThenInclude(d => d.Asset)

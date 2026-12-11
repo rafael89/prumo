@@ -320,19 +320,21 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
         const rowClass = 'flex w-full min-w-0 items-center gap-2 py-3 text-left first:pt-0'
         const documents = item.groupedDocuments
         if (documents && documents.length > 1) {
-          const reportLabel = item.documentType === 4 ? 'informes trimestrais' : 'informes mensais'
+          const reportLabel = item.documentType === 4 ? 'informes trimestrais' : item.documentType === 3 ? 'informes mensais' : null
           return <details key={item.assessmentId} className="group pt-3 first:pt-0">
             <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 pb-3 text-left transition hover:bg-stone-50 [&::-webkit-details-marker]:hidden">
-              <span className="min-w-0 flex-1 text-sm font-semibold leading-5 text-slate-950">
-                <NewsTicker asset={item.asset} importance={item.documentImportance} />{documents.length} {reportLabel} publicados
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold leading-5 text-slate-950">
+                <NewsTicker asset={item.asset} importance={item.documentImportance} />
+                {reportLabel ? `${documents.length} ${reportLabel} publicados` : newsPreview(item.eventSummary)}
               </span>
+              {!reportLabel && <span className="shrink-0 text-xs text-slate-500">{documents.length} documentos</span>}
               <span className="shrink-0 text-xs text-slate-500">{date}</span>
               <FontAwesomeIcon icon={faChevronDown} aria-hidden="true" className="shrink-0 text-xs text-slate-500 transition-transform group-open:rotate-180" />
             </summary>
             <ul className="mb-3 ml-2 space-y-1 border-l border-slate-200 pl-3">
               {documents.map(document => <li key={document.documentId ?? document.assessmentId}>
                 <button type="button" onClick={() => setSelectedItem(document)} className="w-full rounded-lg px-2 py-2 text-left text-sm leading-5 text-slate-700 transition hover:bg-stone-50">
-                  <span className="block truncate">{newsPreview(document.eventSummary)}</span>
+                  <span className="block truncate">{!reportLabel && <NewsTicker asset={document.asset} importance={document.documentImportance} />}{newsPreview(document.eventSummary)}</span>
                 </button>
               </li>)}
             </ul>

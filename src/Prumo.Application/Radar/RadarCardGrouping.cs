@@ -6,7 +6,7 @@ using Prumo.Domain.Enums;
 namespace Prumo.Application.Radar;
 
 public sealed record RadarCardSource(Guid AnalysisId, Guid AssetId, AssetType AssetType,
-    DateTimeOffset PublishedAt, InvestmentEventType EventType, string Summary);
+    DateTimeOffset PublishedAt, InvestmentEventType EventType, string Summary, string? IssuerTicker = null);
 
 /// <summary>Presentation grouping only: the original documents and events remain intact.</summary>
 public static class RadarCardGrouping
@@ -19,8 +19,13 @@ public static class RadarCardGrouping
 
     public static IReadOnlyDictionary<Guid, Guid> Build(IEnumerable<RadarCardSource> sources)
     {
-        var result = new Dictionary<Guid, Guid>();
-        foreach (var issuer in sources.GroupBy(x => x.AssetId))
+        var documents = sources.ToArray();
+        var incorporations = FiiIncorporationGrouping.Build(documents
+            .Where(x => x.AssetType == AssetType.Fii && x.IssuerTicker is not null
+                && x.EventType is not (InvestmentEventType.Distribution or InvestmentEventType.FinancialResult))
+            .Select(x => new FiiIncorporationSource(x.AnalysisId, x.IssuerTicker!, x.PublishedAt, x.Summary)));
+        var result = new Dictionary<Guid, Guid>(incorporations);
+        foreach (var issuer in documents.Where(x => !incorporations.ContainsKey(x.AnalysisId)).GroupBy(x => x.AssetId))
         {
             var cards = new List<List<RadarCardSource[]>>();
             foreach (var document in issuer.GroupBy(x => x.AnalysisId)
@@ -105,7 +110,7 @@ public static class RadarCardGrouping
         => Tokens(Regex.Replace(text, VotingDeadlinePattern, " "))
             .Where(word => !MeetingTerms.Contains(word)).ToHashSet();
 
-    private static string Normalize(string text)
+    internal static string Normalize(string text)
         => new(text.ToLowerInvariant().Normalize(NormalizationForm.FormD)
             .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
 

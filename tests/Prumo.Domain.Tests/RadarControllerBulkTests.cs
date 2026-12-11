@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Prumo.Api.Controllers;
+using Prumo.Api.Models;
 using Prumo.Application.Intelligence;
 using Prumo.Application.Portfolio;
 using Prumo.Domain.Entities;
@@ -106,6 +107,55 @@ public sealed class RadarControllerBulkTests
         var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(
             (await new PortfoliosController(db).GetDashboard(portfolio.Id, cancellationToken: ct)).Result).Value);
         Assert.Single(dashboard.AttentionNow!);
+    }
+
+    [Fact]
+    public async Task Fii_incorporation_disclosures_share_one_radar_card_and_one_news_row()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = new PrumoDbContext(new DbContextOptionsBuilder<PrumoDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var portfolio = new Portfolio("Carteira de FIIs");
+        var lvbi = new Asset("LVBI11", "VBI Logística", AssetType.Fii, null);
+        var hglg = new Asset("HGLG11", "Pátria Logística", AssetType.Fii, null);
+        foreach (var fund in new[] { lvbi, hglg })
+            portfolio.Positions.Add(new PortfolioPosition(portfolio.Id, fund.Id, 10m, 10m, 10m));
+        db.AddRange(portfolio, lvbi, hglg);
+        AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
+            "Incorporação do LVBI11 pelo HGLG com efetivação em 14/12/2026 e conversão de cotas em 17/12/2026.");
+        AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
+            "Efetivação da incorporação do LVBI11 pelo HGLG11 ao fechamento do mercado em 14 de dezembro de 2026.");
+        AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
+            "Efetivação da incorporação do LVBI11 pelo HGLG11, extinção do LVBI11 e conversão de cotas na proporção de 0,73155207316 em 14 de dezembro de 2026.");
+        AddDocumentAssessment(db, portfolio, hglg, ActionRequirement.Monitor, AssessmentStatus.Active,
+            "Efetivação da incorporação do LVBI11 pelo HGLG11 e emissão de novas cotas.");
+        AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
+            "Mudança do prestador do serviço de escrituração de cotas pela Genial Investimentos.");
+        await db.SaveChangesAsync(ct);
+
+        var radar = Assert.IsType<RadarResponse>(Assert.IsType<OkObjectResult>(
+            (await new RadarController(db).Get(portfolio.Id, null, null, null, ct: ct)).Result).Value);
+        Assert.Equal(2, radar.TotalItems);
+        var radarGroup = Assert.Single(radar.AttentionNow, item => item.Events!.Count == 4);
+        var documentIds = radarGroup.Evidence.Select(x => x.DocumentId).Distinct().Order().ToArray();
+        Assert.Equal(4, documentIds.Length);
+
+        var portfolios = new PortfoliosController(db);
+        var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(
+            (await portfolios.GetDashboard(portfolio.Id, cancellationToken: ct)).Result).Value);
+        Assert.Equal(2, dashboard.AttentionNow!.Count);
+        Assert.Single(dashboard.AttentionNow, item => item.Events!.Count == 4);
+        Assert.Equal(2, dashboard.RecentUpdatesTotalItems);
+        var group = Assert.Single(dashboard.RecentUpdates!, item => item.GroupedDocuments is not null);
+        Assert.Equal(documentIds.Select(id => (Guid?)id), group.GroupedDocuments!.Select(item => item.DocumentId).Order());
+
+        var first = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(
+            (await portfolios.GetNews(portfolio.Id, pageSize: 1, cancellationToken: ct)).Result).Value);
+        var next = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(
+            (await portfolios.GetNews(portfolio.Id, pageSize: 1, cancellationToken: ct, initialOffset: 1)).Result).Value);
+        Assert.Equal(2, first.TotalItems);
+        Assert.Equal(1, next.TotalItems);
+        Assert.Equal(dashboard.RecentUpdates!.Select(item => item.DocumentId), first.Items.Concat(next.Items).Select(item => item.DocumentId));
     }
 
     [Fact]
