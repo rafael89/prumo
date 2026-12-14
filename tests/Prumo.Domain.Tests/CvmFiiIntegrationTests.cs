@@ -37,6 +37,10 @@ public sealed class CvmFiiIntegrationTests
         var ingestion = new CvmFiiMonthlyIngestionService(db, source, NullLogger<CvmFiiMonthlyIngestionService>.Instance);
         var ingested = await ingestion.IngestAsync(TestContext.Current.CancellationToken);
         Assert.Equal(1, ingested.ObservationsInserted);
+        Assert.Equal(2, ingestion.Diagnostics.ActiveRows);
+        Assert.Equal(1, ingestion.Diagnostics.ComplementRows);
+        Assert.Equal(3, ingestion.Diagnostics.RawRows);
+        Assert.Equal(1, ingestion.Diagnostics.MatchedRows);
 
         await db.Entry(asset).Collection(x => x.CvmFiiMonthlyObservations).LoadAsync(TestContext.Current.CancellationToken);
         var candidate = new ContributionCandidate(CandidateIdentity.Known(asset.Id), asset.Ticker, AssetClass.Fii, 100m, 100m, 100m, 100m, 100m, false, [], AssetType.Fii, asset.Sector, 0, 0, null, 0, true, 0, 0, 0, 0, null, ExposureCoverage.Unavailable, [], ExposureCoverage.Unavailable, [], "BR", "BRL", null)
@@ -54,7 +58,8 @@ public sealed class CvmFiiIntegrationTests
 
     private static byte[] CreateRegistryZip() => CreateZip("registro_fundo_classe.csv", "CNPJ_Fundo_Classe;Denominacao_Social;Situacao\n14.217.108/0001-45;FII Industrial do Brasil Responsabilidade Limitada;ATIVO\n");
     private static byte[] CreateMonthlyZip() => CreateZip(
-        "inf_mensal_fii_ativo_passivo_2026.csv", "CNPJ_Fundo_Classe;Data_Referencia;Versao;Disponibilidades\n14.217.108/0001-45;2026-01-01;1;25\n",
+        "inf_mensal_fii_ativo_passivo_2026.csv", "\nCNPJ_Fundo_Classe;Data_Referencia;Versao;Disponibilidades\n" +
+            "11.111.111/0001-11;2026-01-01;1;99\n\n14.217.108/0001-45;2026-01-01;1;25\n",
         "inf_mensal_fii_complemento_2026.csv", "CNPJ_Fundo_Classe;Data_Referencia;Versao;Patrimonio_Liquido;Valor_Patrimonial_Cotas\n14.217.108/0001-45;2026-01-01;1;500;12.5\n");
 
     private static byte[] CreateZip(params string[] values)

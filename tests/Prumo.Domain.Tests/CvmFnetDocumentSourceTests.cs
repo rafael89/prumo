@@ -13,6 +13,35 @@ namespace Prumo.Domain.Tests;
 public sealed class CvmFnetDocumentSourceTests
 {
     [Fact]
+    public async Task FiltraPorCnpjSemPerderTickersDoMesmoEmissorOuContagemDoArquivo()
+    {
+        const string csv = "\r\nCNPJ_FUNDO_CLASSE;DT_RECEB;TP_DOC;ID_DOC;LINK_ARQ\r\n" +
+            "11.111.111/0001-11;07/08/2026;Fato Relevante;outro;https://cvm.test/outro.pdf\r\n\r\n" +
+            "26502794000185;05/08/2026;\"Relatório; Mensal\";123;https://cvm.test/123.pdf";
+        using var client = new HttpClient(new CsvHandler(csv));
+        var logger = new RecordingLogger();
+        var source = new CvmFnetDocumentSource(client, Options.Create(new CvmFnetOptions
+        {
+            CnpjPorTicker = new() { ["ABCD12"] = "26502794000185" },
+            FnetDirectDiscoveryEnabled = false
+        }), logger);
+
+        var candidates = await source.FindAsync(new[]
+        {
+            new DocumentSourceAsset("ABCD11", "26.502.794/0001-85"),
+            new DocumentSourceAsset("ABCD12", null)
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { "ABCD11", "ABCD12" }, candidates.Select(x => x.Ticker));
+        Assert.All(candidates, candidate =>
+        {
+            Assert.Equal("123", candidate.SourceIdentifier);
+            Assert.Equal("Relatório; Mensal", candidate.SourceType);
+        });
+        Assert.Contains(logger.Entries, entry => entry.Message.Contains("retornou 2 registro(s)"));
+    }
+
+    [Fact]
     public async Task UsaCnpjOficialDoAtivoSemMapaPorTicker()
     {
         const string csv = "TP_FUNDO_CLASSE;CNPJ_FUNDO_CLASSE;DT_COMPTC;DT_RECEB;TP_DOC;NM_ARQ;ID_DOC;LINK_ARQ\n" +

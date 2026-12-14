@@ -14,6 +14,8 @@ public sealed class CvmFiiMonthlyIngestionService
     private readonly CvmFiiMonthlyStructuredSource source;
     private readonly ILogger<CvmFiiMonthlyIngestionService> logger;
 
+    public CvmFiiMonthlySourceDiagnostics Diagnostics => source.Diagnostics;
+
     public CvmFiiMonthlyIngestionService(PrumoDbContext db, CvmFiiMonthlyStructuredSource source, ILogger<CvmFiiMonthlyIngestionService> logger)
     { this.db = db; this.source = source; this.logger = logger; }
 

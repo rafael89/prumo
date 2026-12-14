@@ -44,33 +44,25 @@ public sealed class CvmFiiMonthlyStructuredSource
 
         using var response = await httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        var records = ParseZip(bytes, cnpjs, url, out var activeRows, out var complementRows);
+        await using var content = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var archive = await ZipArchive.CreateAsync(content, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, cancellationToken);
+        var records = ParseZip(archive, cnpjs, url, out var activeRows, out var complementRows, cancellationToken);
         Diagnostics = new(url, activeRows, complementRows, activeRows + complementRows, records.Count);
         return records;
     }
 
     public static IReadOnlyList<CvmFiiMonthlyRecord> ParseZip(byte[] content, IReadOnlySet<string> cnpjs, string sourceReference)
-        => ParseZip(content, cnpjs, sourceReference, out _, out _);
-
-    private static IReadOnlyList<CvmFiiMonthlyRecord> ParseZip(byte[] content, IReadOnlySet<string> cnpjs, string sourceReference, out int activeRowCount, out int complementRowCount)
     {
-        using var archive = new ZipArchive(new MemoryStream(content), ZipArchiveMode.Read);
-        var active = ReadCsv(archive, "inf_mensal_fii_ativo_passivo_");
-        var complement = ReadCsv(archive, "inf_mensal_fii_complemento_");
-        activeRowCount = active.Count;
-        complementRowCount = complement.Count;
+        using var archive = new ZipArchive(new MemoryStream(content, writable: false), ZipArchiveMode.Read);
+        return ParseZip(archive, cnpjs, sourceReference, out _, out _, CancellationToken.None);
+    }
+
+    private static IReadOnlyList<CvmFiiMonthlyRecord> ParseZip(ZipArchive archive, IReadOnlySet<string> cnpjs,
+        string sourceReference, out int activeRowCount, out int complementRowCount, CancellationToken cancellationToken)
+    {
         var rows = new Dictionary<(string Cnpj, DateOnly Date, int Version), MutableRow>();
-        foreach (var row in active.Concat(complement))
-        {
-            var cnpj = NormalizeCnpj(row.Get("CNPJ_Fundo_Classe"));
-            if (!cnpjs.Contains(cnpj) || !DateOnly.TryParseExact(row.Get("Data_Referencia"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) continue;
-            var key = (cnpj, date, ParseInt(row.Get("Versao")));
-            if (!rows.TryGetValue(key, out var target)) rows[key] = target = new(cnpj, date, ParseInt(row.Get("Versao")));
-            target.NetAssetValue ??= ParseDecimal(row.Get("Patrimonio_Liquido"));
-            target.NavPerShare ??= ParseDecimal(row.Get("Valor_Patrimonial_Cotas"));
-            target.Cash ??= ParseDecimal(row.Get("Disponibilidades"));
-        }
+        activeRowCount = ReadCsv("inf_mensal_fii_ativo_passivo_");
+        complementRowCount = ReadCsv("inf_mensal_fii_complemento_");
 
         return rows.Values.Select(row =>
         {
@@ -79,17 +71,37 @@ public sealed class CvmFiiMonthlyStructuredSource
             return new CvmFiiMonthlyRecord(row.Cnpj, row.Date, row.SourceVersion, row.NetAssetValue, row.NavPerShare, row.Cash,
                 $"{sourceReference}#cnpj={row.Cnpj}&referenceDate={row.Date:yyyy-MM-dd}&version={row.SourceVersion}", SchemaVersion, fingerprint);
         }).OrderBy(x => x.FundClassCnpj).ThenBy(x => x.ReferenceDate).ThenBy(x => x.SourceVersion).ToArray();
-    }
 
-    private static List<CsvRow> ReadCsv(ZipArchive archive, string prefix)
-    {
-        var entry = archive.Entries.FirstOrDefault(x => x.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidDataException($"Arquivo CVM não encontrado: {prefix}");
-        using var reader = new StreamReader(entry.Open(), Encoding.UTF8, true);
-        var lines = reader.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length == 0) return [];
-        var headers = ParseLine(lines[0]);
-        return lines.Skip(1).Select(line => new CsvRow(headers, ParseLine(line))).ToList();
+        int ReadCsv(string prefix)
+        {
+            var entry = archive.Entries.FirstOrDefault(x => x.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidDataException($"Arquivo CVM não encontrado: {prefix}");
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8, true);
+            List<string>? headers = null;
+            var count = 0;
+            while (reader.ReadLine() is { } line)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (line.Length == 0) continue;
+                if (headers is null)
+                {
+                    headers = ParseLine(line);
+                    continue;
+                }
+
+                count++;
+                var row = new CsvRow(headers, ParseLine(line));
+                var cnpj = NormalizeCnpj(row.Get("CNPJ_Fundo_Classe"));
+                if (!cnpjs.Contains(cnpj) || !DateOnly.TryParseExact(row.Get("Data_Referencia"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) continue;
+                var version = ParseInt(row.Get("Versao"));
+                var key = (cnpj, date, version);
+                if (!rows.TryGetValue(key, out var target)) rows[key] = target = new(cnpj, date, version);
+                target.NetAssetValue ??= ParseDecimal(row.Get("Patrimonio_Liquido"));
+                target.NavPerShare ??= ParseDecimal(row.Get("Valor_Patrimonial_Cotas"));
+                target.Cash ??= ParseDecimal(row.Get("Disponibilidades"));
+            }
+            return count;
+        }
     }
 
     private static List<string> ParseLine(string line)

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using Prumo.Infrastructure.MarketData;
-using Prumo.Infrastructure.DocumentSources;
 
 namespace Prumo.Worker;
 
@@ -15,11 +14,16 @@ public sealed class CvmFiiMonthlyIngestionWorker(IServiceScopeFactory scopeFacto
             try
             {
                 logger.LogInformation("CVM FII ingestion execution started");
-                using var scope = scopeFactory.CreateScope();
-                var enrichment = await scope.ServiceProvider.GetRequiredService<CvmFiiCnpjEnrichmentService>().EnrichAsync(stoppingToken);
-                var source = scope.ServiceProvider.GetRequiredService<CvmFiiMonthlyStructuredSource>();
-                var ingestion = await scope.ServiceProvider.GetRequiredService<CvmFiiMonthlyIngestionService>().IngestAsync(stoppingToken);
-                logger.LogInformation("CVM FII ingestion execution completed: year={Year}, sourceUrl={SourceUrl}, eligibleAssets={EligibleAssets}, assetsWithCnpj={AssetsWithCnpj}, rawRows={RawRows}, matchedAssets={MatchedAssets}, observationsInserted={Inserted}, observationsSkipped={Skipped}, enrichedAssets={EnrichedAssets}, conflicts={Conflicts}, normalizationFailures={NormalizationFailures}, durationMs={DurationMs}", DateTimeOffset.UtcNow.Year, source.Diagnostics.Url, ingestion.EligibleAssets, ingestion.AssetsWithCnpj, source.Diagnostics.RawRows, ingestion.MatchedAssets, ingestion.ObservationsInserted, ingestion.ObservationsSkipped, enrichment.EnrichedAssets, enrichment.Conflicts, enrichment.NormalizationFailures, Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+                using (var scope = scopeFactory.CreateScope())
+                {
+                    var enrichment = await scope.ServiceProvider.GetRequiredService<CvmFiiCnpjEnrichmentService>().EnrichAsync(stoppingToken);
+                    var service = scope.ServiceProvider.GetRequiredService<CvmFiiMonthlyIngestionService>();
+                    var ingestion = await service.IngestAsync(stoppingToken);
+                    logger.LogInformation("CVM FII ingestion execution completed: year={Year}, sourceUrl={SourceUrl}, eligibleAssets={EligibleAssets}, assetsWithCnpj={AssetsWithCnpj}, rawRows={RawRows}, matchedAssets={MatchedAssets}, observationsInserted={Inserted}, observationsSkipped={Skipped}, enrichedAssets={EnrichedAssets}, conflicts={Conflicts}, normalizationFailures={NormalizationFailures}, durationMs={DurationMs}",
+                        DateTimeOffset.UtcNow.Year, service.Diagnostics.Url, ingestion.EligibleAssets, ingestion.AssetsWithCnpj,
+                        service.Diagnostics.RawRows, ingestion.MatchedAssets, ingestion.ObservationsInserted, ingestion.ObservationsSkipped,
+                        enrichment.EnrichedAssets, enrichment.Conflicts, enrichment.NormalizationFailures, Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+                }
                 await Task.Delay(options.Value.Interval, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }

@@ -61,29 +61,42 @@ public sealed class CvmFnetDocumentSource : IDocumentSource
         foreach (var group in assets.GroupBy(asset => asset.AssetClass == AssetClass.BrazilianStock))
         {
             var isStock = group.Key;
-            var groupAssets = group.ToArray();
+            var groupAssets = new List<(DocumentSourceAsset Asset, string Cnpj)>();
+            foreach (var asset in group)
+            {
+                var cnpj = asset.Cnpj;
+                if (string.IsNullOrWhiteSpace(cnpj)) options.CnpjPorTicker.TryGetValue(asset.Ticker, out cnpj);
+                if (string.IsNullOrWhiteSpace(cnpj))
+                {
+                    logger.LogWarning("Ticker {Ticker} descartado: não há CNPJ CVM configurado", asset.Ticker);
+                    continue;
+                }
+                groupAssets.Add((asset, NormalizeCnpj(cnpj)));
+            }
+            if (groupAssets.Count == 0) continue;
+            var cnpjs = groupAssets.Select(item => item.Cnpj).ToHashSet(StringComparer.Ordinal);
             var template = isStock ? options.CompanhiasIpeUrlTemplate : options.DocumentosEventuaisUrlTemplate;
             var archiveRecords = new List<CvmDocumentRecord>();
             var csvAvailable = false;
             for (var year = firstYear; year <= lastYear; year++)
             {
                 var uri = string.Format(CultureInfo.InvariantCulture, template, year);
-                logger.LogInformation("Consultando recurso CVM {ResourceUrl} para {TickerCount} ativo(s)", uri, groupAssets.Length);
+                logger.LogInformation("Consultando recurso CVM {ResourceUrl} para {TickerCount} ativo(s)", uri, groupAssets.Count);
                 try
                 {
                     using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                     response.EnsureSuccessStatusCode();
-                    var content = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-                    var records = isStock
-                        ? await ParseZipCsvAsync(content, cancellationToken)
-                        : ParseCsv(Encoding.Latin1.GetString(content));
+                    await using var content = await response.Content.ReadAsStreamAsync(cancellationToken);
+                    var (records, total) = isStock
+                        ? await ParseZipCsvAsync(content, cnpjs, cancellationToken)
+                        : await ParseCsvAsync(content, cnpjs, cancellationToken);
                     archiveRecords.AddRange(records);
                     csvAvailable = true;
-                    logger.LogInformation("Recurso CVM {ResourceUrl} retornou {RecordCount} registro(s)", uri, records.Count);
+                    logger.LogInformation("Recurso CVM {ResourceUrl} retornou {RecordCount} registro(s)", uri, total);
                 }
-                catch (HttpRequestException exception)
+                catch (Exception exception) when (exception is HttpRequestException or IOException)
                 {
-                    if (exception.StatusCode != System.Net.HttpStatusCode.NotFound)
+                    if (exception is not HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
                         logger.LogWarning(exception, "Arquivo anual CVM indisponível; continuando pela consulta direta: {RequestUrl}", uri);
 
                     // CVM publishes the annual archive only after the year has
@@ -93,20 +106,11 @@ public sealed class CvmFnetDocumentSource : IDocumentSource
                 }
             }
 
-            var recordsByIssuer = archiveRecords.ToLookup(record => NormalizeCnpj(record.Cnpj));
+            var recordsByIssuer = archiveRecords.ToLookup(record => record.Cnpj);
             try
             {
-                foreach (var asset in groupAssets)
+                foreach (var (asset, normalizedCnpj) in groupAssets)
                 {
-                    var cnpj = asset.Cnpj;
-                    if (string.IsNullOrWhiteSpace(cnpj)) options.CnpjPorTicker.TryGetValue(asset.Ticker, out cnpj);
-                    if (string.IsNullOrWhiteSpace(cnpj))
-                    {
-                        logger.LogWarning("Ticker {Ticker} descartado: não há CNPJ CVM configurado", asset.Ticker);
-                        continue;
-                    }
-
-                    var normalizedCnpj = NormalizeCnpj(cnpj);
                     var tickerRecords = recordsByIssuer[normalizedCnpj].ToList();
                     if (isStock && options.EnetDirectDiscoveryEnabled)
                     {
@@ -446,29 +450,40 @@ public sealed class CvmFnetDocumentSource : IDocumentSource
             "yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"
         }, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date);
 
-    private static async Task<List<CvmDocumentRecord>> ParseZipCsvAsync(byte[] content, CancellationToken cancellationToken)
+    private static async Task<(List<CvmDocumentRecord> Records, int Total)> ParseZipCsvAsync(
+        Stream content, IReadOnlySet<string> cnpjs, CancellationToken cancellationToken)
     {
-        using var archive = new ZipArchive(new MemoryStream(content), ZipArchiveMode.Read);
+        using var archive = await ZipArchive.CreateAsync(content, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, cancellationToken);
         var entry = archive.Entries.FirstOrDefault(item => item.FullName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidDataException("O pacote IPE da CVM não contém um CSV.");
-        using var reader = new StreamReader(entry.Open(), Encoding.Latin1);
-        return ParseCsv(await reader.ReadToEndAsync(cancellationToken));
+        using var csv = entry.Open();
+        return await ParseCsvAsync(csv, cnpjs, cancellationToken);
     }
-    private static List<CvmDocumentRecord> ParseCsv(string content)
-    {
-        var lines = content.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length == 0) return new List<CvmDocumentRecord>();
 
-        var headers = ParseCsvLine(lines[0]);
+    private static async Task<(List<CvmDocumentRecord> Records, int Total)> ParseCsvAsync(
+        Stream content, IReadOnlySet<string> cnpjs, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(content, Encoding.Latin1, leaveOpen: true);
+        string? header;
+        do { header = await reader.ReadLineAsync(cancellationToken); } while (header == "");
+        if (header is null) return ([], 0);
+
+        var headers = ParseCsvLine(header);
         var index = headers
             .Select((header, position) => new { Header = header.Trim(), position })
             .ToDictionary(item => item.Header, item => item.position, StringComparer.OrdinalIgnoreCase);
 
-        return lines.Skip(1)
-            .Select(line => ParseCsvLine(line))
-            .Where(fields => fields.Count > 0)
-            .Select(fields => new CvmDocumentRecord(
-                GetAny(fields, index, "CNPJ_FUNDO_CLASSE", "CNPJ_Companhia", "CNPJ_COMPANHIA"),
+        var records = new List<CvmDocumentRecord>();
+        var total = 0;
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (line.Length == 0) continue;
+            total++;
+            var fields = ParseCsvLine(line);
+            var cnpj = NormalizeCnpj(GetAny(fields, index, "CNPJ_FUNDO_CLASSE", "CNPJ_Companhia", "CNPJ_COMPANHIA"));
+            if (!cnpjs.Contains(cnpj)) continue;
+
+            records.Add(new CvmDocumentRecord(cnpj,
                 GetAny(fields, index, "DT_COMPTC", "Data_Referencia"),
                 GetAny(fields, index, "DT_RECEB", "Data_Entrega"),
                 GetAny(fields, index, "TP_DOC", "Tipo", "TIPO"),
@@ -476,8 +491,9 @@ public sealed class CvmFnetDocumentSource : IDocumentSource
                 GetAny(fields, index, "ESPECIE", "ESPECIE_DOCUMENTO", "TP_ESPECIE", "DS_ESPECIE", "Especie"),
                 GetAny(fields, index, "NM_ARQ", "Nome_Arquivo"),
                 GetAny(fields, index, "ID_DOC", "Protocolo_Entrega", "ID_DOCUMENTO"),
-                GetAny(fields, index, "LINK_ARQ", "Link_Download")))
-            .ToList();
+                GetAny(fields, index, "LINK_ARQ", "Link_Download")));
+        }
+        return (records, total);
     }
 
     private static List<string> ParseCsvLine(string line)
