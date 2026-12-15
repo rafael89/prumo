@@ -11,6 +11,7 @@ using Prumo.Application.Portfolio;
 using Prumo.Domain.Entities;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Historical;
+using Prumo.Infrastructure.MarketData;
 using Prumo.Infrastructure.Performance;
 using Prumo.Infrastructure.Persistence;
 using Prumo.Infrastructure.Reconciliation;
@@ -99,6 +100,26 @@ public sealed class PerformanceRelationalTests
             var downloading = Assert.IsType<ProcessingStatusResponse>(Assert.IsType<OkObjectResult>((await disabled.GetDocumentProcessingStatus(portfolio.Id, ct)).Result).Value);
             Assert.Equal(1, downloading.ActiveCount);
             Assert.Equal("Pending", downloading.Status);
+
+            counter.ReadRawResponse = false;
+            Assert.NotNull(await new DividendForecastService(db).GetAsync(portfolio.Id, ct));
+            Assert.False(counter.ReadRawResponse);
+
+            var fallback = new Asset("BACK3", "Fallback", AssetType.Stock, null);
+            var missing = new Asset("MISS3", "Missing", AssetType.Stock, null);
+            db.AddRange(fallback, missing, new PortfolioPosition(portfolio.Id, fallback.Id, 3, 10, 15),
+                new PortfolioPosition(portfolio.Id, missing.Id, 5, 10, null));
+            db.AssetPrices.Add(new(asset.Id, new(2025, 1, 30), 42, "BRL", "revision", DateTimeOffset.UtcNow.AddMinutes(1)));
+            await db.SaveChangesAsync(ct);
+            counter.Reads = 0;
+            var valuationResult = await new MarketDataController(db, new MarketDataService(db)).Valuation(portfolio.Id, ct);
+            var valuation = Assert.IsType<MarketValuationDto>(Assert.IsType<OkObjectResult>(valuationResult.Result).Value);
+            Assert.Equal(1, counter.Reads);
+            Assert.Equal("Partial", valuation.Coverage);
+            Assert.Equal(465m, valuation.KnownValue);
+            Assert.Equal("revision", valuation.Items.Single(x => x.Ticker == asset.Ticker).Price!.Source);
+            Assert.Equal(45m, valuation.Items.Single(x => x.Ticker == fallback.Ticker).Value);
+            Assert.Null(valuation.Items.Single(x => x.Ticker == missing.Ticker).Value);
         }
         finally
         {
@@ -110,9 +131,11 @@ public sealed class PerformanceRelationalTests
     private sealed class ReadCounter : DbCommandInterceptor
     {
         public int Reads;
+        public bool ReadRawResponse;
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
             Reads++;
+            ReadRawResponse |= command.CommandText.Contains(nameof(DocumentAnalysis.RawResponse), StringComparison.Ordinal);
             return ValueTask.FromResult(result);
         }
     }

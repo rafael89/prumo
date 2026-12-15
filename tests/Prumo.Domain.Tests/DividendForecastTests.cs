@@ -73,7 +73,7 @@ public sealed class DividendForecastTests
 
         var text = isFii ? $"Valor do provento: 1,00\nData do pagamento: {payment:dd/MM/yyyy}"
             : $"Dividendos: R$ 1,00 por ação. Pagamento em {payment:dd/MM/yyyy}.";
-        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 2 });
         var storage = new MemoryStorage(text);
         var service = new DividendForecastService(db, storage, new TextExtractor(), cache);
 
@@ -87,6 +87,31 @@ public sealed class DividendForecastTests
         var revisedService = new DividendForecastService(db, revisedStorage, new TextExtractor(), cache);
         Assert.Equal(20m, (await revisedService.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
         Assert.Equal(1, revisedStorage.ReadCount);
+    }
+
+    [Fact]
+    public async Task New_analysis_invalidates_cached_fii_result_even_when_the_pdf_has_not_changed()
+    {
+        await using var db = CreateDb();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 10);
+        var month = CurrentMonthDate(1).AddMonths(-1);
+        AddDownloadedDocument(db, asset, DocumentType.Other, LocalNoon(month),
+            "Aviso aos Cotistas - Estruturado", "Rendimentos e Amortizações");
+        await db.SaveChangesAsync(ct);
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 2 });
+        var storage = new MemoryStorage("");
+        var service = new DividendForecastService(db, storage, new TextExtractor(), cache);
+        Assert.Equal(0m, (await service.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
+
+        var document = await db.Documents.SingleAsync(ct);
+        var summary = $"Rendimentos de R$ 2,00 por cota. Pagamento em {month.AddDays(10):dd/MM/yyyy}.";
+        db.DocumentAnalyses.Add(new(Guid.NewGuid(), document.Id, "test", "v1", AnalysisImportance.Informative,
+            AnalysisClassification.Distribution, false, SuggestedAction.NoAction, summary, "Impacto", "Impacto", [asset.Ticker], 1, "{}"));
+        await db.SaveChangesAsync(ct);
+
+        Assert.Equal(20m, (await service.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
+        Assert.Equal(2, storage.ReadCount);
     }
 
     [Fact]

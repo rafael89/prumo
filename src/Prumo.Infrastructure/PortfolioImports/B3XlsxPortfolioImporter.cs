@@ -23,7 +23,7 @@ public sealed class B3XlsxPortfolioImporter : IPortfolioImporter
             if (content.Length > MaxFileBytes) return Task.FromResult(Failure("O arquivo excede o limite de 10 MB."));
             using var zip = new ZipArchive(content, ZipArchiveMode.Read, leaveOpen: true);
             if (zip.Entries.Sum(entry => entry.Length) > MaxExpandedBytes) return Task.FromResult(Failure("O conteúdo descompactado excede o limite permitido."));
-            var shared = ReadSharedStrings(zip);
+            var shared = ReadSharedStrings(zip, cancellationToken);
             var items = new List<NormalizedPortfolioImportItem>();
             var transactions = new List<NormalizedPortfolioImportTransaction>();
             var warnings = new List<string>();
@@ -31,14 +31,11 @@ public sealed class B3XlsxPortfolioImporter : IPortfolioImporter
             {
                 var entry = zip.GetEntry($"xl/worksheets/sheet{sheet}.xml");
                 if (entry is null) return Task.FromResult(Failure("O arquivo não contém as abas de posições esperadas."));
-                var xml = XDocument.Load(entry.Open());
-                if (xml.Descendants(Main + "f").Any()) return Task.FromResult(Failure("Arquivos com fórmulas não são aceitos."));
-                var rows = xml.Descendants(Main + "row").ToList();
-                if (rows.Count == 0 || !HasExpectedHeaders(rows[0], shared)) return Task.FromResult(Failure("A aba de posições não possui o cabeçalho esperado."));
-                foreach (var row in rows.Skip(1))
+                using var rows = ReadElements(entry, "row", cancellationToken).GetEnumerator();
+                if (!rows.MoveNext() || !HasExpectedHeaders(Cells(rows.Current, shared))) return Task.FromResult(Failure("A aba de posições não possui o cabeçalho esperado."));
+                while (rows.MoveNext())
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var cells = row.Elements(Main + "c").ToDictionary(c => Column(c.Attribute("r")?.Value ?? ""), c => Value(c, shared));
+                    var cells = Cells(rows.Current, shared);
                     if (!cells.TryGetValue("D", out var ticker) || !System.Text.RegularExpressions.Regex.IsMatch(ticker, "^[A-Z]{4}[0-9]{1,2}$")) continue;
                     if (string.Equals(cells.GetValueOrDefault("G"), "Direito", StringComparison.OrdinalIgnoreCase)) { warnings.Add($"Direito {ticker} ignorado: não é uma posição de ativo suportada."); continue; }
                     if (!TryDecimal(cells.GetValueOrDefault("I"), out var quantity) || !TryDecimal(cells.GetValueOrDefault("N"), out var value) || !TryDecimal(cells.GetValueOrDefault("M"), out var price))
@@ -55,18 +52,18 @@ public sealed class B3XlsxPortfolioImporter : IPortfolioImporter
             var negotiationsEntry = zip.GetEntry("xl/worksheets/sheet5.xml");
             if (negotiationsEntry is not null)
             {
-                var negotiations = XDocument.Load(negotiationsEntry.Open());
-                if (negotiations.Descendants(Main + "f").Any()) return Task.FromResult(Failure("Arquivos com fórmulas não são aceitos."));
-                var rows = negotiations.Descendants(Main + "row").ToList();
-                if (rows.Count > 0 && HasNegotiationHeaders(rows[0], shared))
+                using var rows = ReadElements(negotiationsEntry, "row", cancellationToken).GetEnumerator();
+                if (rows.MoveNext())
                 {
-                    var headers = Cells(rows[0], shared);
+                    var headers = Cells(rows.Current, shared);
+                    var supported = HasNegotiationHeaders(headers);
                     var sellQuantityColumn = headers.FirstOrDefault(x => x.Value.Contains("Venda", StringComparison.OrdinalIgnoreCase) && x.Value.Contains("Quantidade", StringComparison.OrdinalIgnoreCase)).Key;
                     var sellPriceColumn = headers.FirstOrDefault(x => x.Value.Contains("Venda", StringComparison.OrdinalIgnoreCase) && x.Value.Contains("Preço Médio", StringComparison.OrdinalIgnoreCase)).Key;
-                    foreach (var row in rows.Skip(1))
+                    while (rows.MoveNext())
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var cells = Cells(row, shared);
+                        // Even an unsupported layout must be checked for formulas.
+                        if (!supported) continue;
+                        var cells = Cells(rows.Current, shared);
                         var ticker = cells.GetValueOrDefault("A", "").Trim().ToUpperInvariant();
                         if (!System.Text.RegularExpressions.Regex.IsMatch(ticker, "^[A-Z]{4}[0-9]{1,2}$")) continue;
                         TryDecimal(cells.GetValueOrDefault("E"), out var quantity);
@@ -92,32 +89,57 @@ public sealed class B3XlsxPortfolioImporter : IPortfolioImporter
             var normalized = new NormalizedPortfolioImport(PortfolioImportSource.B3File, null, SnapshotCompleteness.Partial, consolidated, warnings, consolidated.Count == 0 ? ["Nenhuma posição de ação ou fundo foi encontrada."] : []);
             return Task.FromResult(normalized with { Transactions = transactions });
         }
+        catch (FormulaException) { return Task.FromResult(Failure("Arquivos com fórmulas não são aceitos.")); }
         catch (InvalidDataException) { return Task.FromResult(Failure("O arquivo XLSX está corrompido ou não é válido.")); }
         catch (XmlException) { return Task.FromResult(Failure("O arquivo XLSX está corrompido ou não é válido.")); }
     }
 
     private static NormalizedPortfolioImport Failure(string message) => new(PortfolioImportSource.B3File, null, SnapshotCompleteness.Unknown, [], [], [message]);
-    private static bool HasExpectedHeaders(XElement row, Dictionary<int, string> shared)
+    private sealed class FormulaException : Exception;
+
+    private static IEnumerable<XElement> ReadElements(ZipArchiveEntry entry, string element, CancellationToken ct)
     {
-        var cells = row.Elements(Main + "c").ToDictionary(c => Column(c.Attribute("r")?.Value ?? ""), c => Value(c, shared));
+        using var stream = entry.Open();
+        using var reader = XmlReader.Create(stream);
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != Main.NamespaceName) continue;
+            if (reader.LocalName == "f") throw new FormulaException();
+            if (reader.LocalName != element) continue;
+
+            // ReadSubtree leaves the parent reader on the closing tag, including for adjacent rows.
+            using var subtree = reader.ReadSubtree();
+            var item = XElement.Load(subtree);
+            if (item.Descendants(Main + "f").Any()) throw new FormulaException();
+            yield return item;
+        }
+    }
+
+    private static bool HasExpectedHeaders(Dictionary<string, string> cells)
+    {
         return cells.GetValueOrDefault("A", "").Contains("Produto", StringComparison.OrdinalIgnoreCase) && cells.GetValueOrDefault("B", "").Contains("Institui", StringComparison.OrdinalIgnoreCase) && cells.GetValueOrDefault("D", "").Contains("Negocia", StringComparison.OrdinalIgnoreCase) && cells.GetValueOrDefault("G", "").Contains("Tipo", StringComparison.OrdinalIgnoreCase) && cells.GetValueOrDefault("I", "").Contains("Quantidade", StringComparison.OrdinalIgnoreCase) && cells.GetValueOrDefault("M", "").Contains("Fechamento", StringComparison.OrdinalIgnoreCase) && cells.GetValueOrDefault("N", "").Contains("Atualizado", StringComparison.OrdinalIgnoreCase);
     }
-    private static bool HasNegotiationHeaders(XElement row, Dictionary<int, string> shared)
+    private static bool HasNegotiationHeaders(Dictionary<string, string> cells)
     {
-        var cells = Cells(row, shared);
         return cells.GetValueOrDefault("A", "").Contains("Código de Negociação", StringComparison.OrdinalIgnoreCase)
             && cells.GetValueOrDefault("B", "").Contains("Período", StringComparison.OrdinalIgnoreCase)
             && cells.GetValueOrDefault("E", "").Contains("Compra", StringComparison.OrdinalIgnoreCase)
             && cells.GetValueOrDefault("H", "").Contains("Preço Médio", StringComparison.OrdinalIgnoreCase);
     }
-    private static Dictionary<string, string> Cells(XElement row, Dictionary<int, string> shared)
+    private static Dictionary<string, string> Cells(XElement row, IReadOnlyList<string> shared)
         => row.Elements(Main + "c").ToDictionary(c => Column(c.Attribute("r")?.Value ?? ""), c => Value(c, shared));
-    private static Dictionary<int, string> ReadSharedStrings(ZipArchive zip)
+    private static List<string> ReadSharedStrings(ZipArchive zip, CancellationToken ct)
     {
         var entry = zip.GetEntry("xl/sharedStrings.xml"); if (entry is null) return [];
-        var xml = XDocument.Load(entry.Open()); return xml.Descendants(Main + "si").Select((si, i) => (i, Text: string.Concat(si.Descendants(Main + "t").Select(t => t.Value)))).ToDictionary(x => x.i, x => x.Text);
+        return ReadElements(entry, "si", ct).Select(si => string.Concat(si.Descendants(Main + "t").Select(t => t.Value))).ToList();
     }
-    private static string Value(XElement cell, Dictionary<int, string> shared) { var value = cell.Element(Main + "v")?.Value ?? ""; return cell.Attribute("t")?.Value == "s" && int.TryParse(value, out var index) && shared.TryGetValue(index, out var text) ? text : value; }
+    private static string Value(XElement cell, IReadOnlyList<string> shared)
+    {
+        var value = cell.Element(Main + "v")?.Value ?? "";
+        return cell.Attribute("t")?.Value == "s" && int.TryParse(value, out var index) && index >= 0 && index < shared.Count
+            ? shared[index] : value;
+    }
     private static string Column(string reference) => new(reference.TakeWhile(char.IsLetter).ToArray());
     private static bool TryDecimal(string? value, out decimal result) => decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out result);
     private static string? NormalizeCnpj(string? value)

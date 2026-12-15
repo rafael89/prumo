@@ -11,7 +11,8 @@ using Prumo.Infrastructure.Persistence;
 
 namespace Prumo.Api.Services;
 
-public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? storage = null, IPdfTextExtractor? extractor = null, IMemoryCache? cache = null)
+public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? storage = null, IPdfTextExtractor? extractor = null,
+    [FromKeyedServices(nameof(DividendForecastService))] IMemoryCache? cache = null)
 {
     public async Task<DividendForecastResponse?> GetAsync(Guid portfolioId, CancellationToken ct, DateOnly? selectedMonth = null)
     {
@@ -33,14 +34,15 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
             .ToDictionary(x => x.AssetId);
         var distributionAssetIds = distributionPositions.Keys.ToArray();
         var stockIds = distributionPositions.Values.Where(x => x.Asset!.AssetClass == AssetClass.BrazilianStock).Select(x => x.AssetId).ToHashSet();
-        var quantityHistory = (await db.PortfolioPositionQuantities.AsNoTracking()
+        var quantityHistory = await db.PortfolioPositionQuantities.AsNoTracking()
             .Where(x => x.PortfolioId == portfolioId && distributionAssetIds.Contains(x.AssetId) && x.RecordedAt < monthEnd)
-            .OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.Id).ToListAsync(ct))
-            .ToLookup(x => x.AssetId);
+            .OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.Id)
+            .Select(x => new { x.AssetId, x.RecordedAt, x.Quantity })
+            .AsAsyncEnumerable().ToLookupAsync(x => x.AssetId, cancellationToken: ct);
         var flows = await db.PortfolioCashFlows.AsNoTracking()
             .Where(x => x.PortfolioId == portfolioId && x.Type == PortfolioCashFlowType.Income
                 && x.OccurredAt >= monthStart && x.OccurredAt < monthEnd && x.OccurredAt <= now)
-            .ToListAsync(ct);
+            .Select(x => new { x.AssetId, x.OccurredAt, x.Amount }).ToListAsync(ct);
         var assetsWithIncome = flows.Select(x => x.AssetId).ToHashSet();
         decimal? QuantityOn(PortfolioPosition position, DateOnly? baseDate)
         {
@@ -54,46 +56,50 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
             return stockIds.Contains(position.AssetId) && position.Quantity > 0 && !assetsWithIncome.Contains(position.AssetId)
                 ? position.Quantity : null;
         }
-        var events = distributionAssetIds.Length == 0 ? [] : await db.InvestmentEvents.AsNoTracking()
-            .AsSplitQuery().Include(x => x.AffectedAssets).Include(x => x.DocumentAnalysis!).ThenInclude(x => x.Document)
-            .Where(x => x.CreatedAt <= now && x.DocumentAnalysis!.Document!.PublishedAt <= now
-                && x.AffectedAssets.Any(a => stockIds.Contains(a.Id)
-                    || (x.EventType == InvestmentEventType.Distribution && distributionAssetIds.Contains(a.Id)))
-                && !db.DocumentAnalyses.Any(other => other.DocumentId == x.DocumentAnalysis!.DocumentId && other.CreatedAt > x.DocumentAnalysis.CreatedAt))
-            .ToListAsync(ct);
-        var calculated = DividendForecastCalculator.Calculate(positions, events, now, referenceMonth, QuantityOn);
-        var items = calculated.GroupBy(x => x.AssetId).ToDictionary(x => x.Key, x => x.First());
-        var stockItems = calculated.Where(x => stockIds.Contains(x.AssetId) && x.PaymentDate is not null).ToList();
+        var items = positions.Where(x => x.Asset is not null).ToDictionary(x => x.AssetId,
+            x => new DividendForecastItem(x.AssetId, x.Asset!.Ticker, null, "Sem pagamento informado neste mês", null, null));
+        var stockItems = new List<DividendForecastItem>();
         if (distributionAssetIds.Length > 0)
         {
+            // Project only payment evidence. Loading the full analysis would bring every raw AI response into memory.
+            var eventsByAsset = await db.InvestmentEvents.AsNoTracking()
+                .Where(x => x.CreatedAt <= now && x.DocumentAnalysis!.Document!.PublishedAt <= now
+                    && !db.DocumentAnalyses.Any(other => other.DocumentId == x.DocumentAnalysis!.DocumentId && other.CreatedAt > x.DocumentAnalysis.CreatedAt))
+                .SelectMany(x => x.AffectedAssets.Where(a => stockIds.Contains(a.Id)
+                        || (x.EventType == InvestmentEventType.Distribution && distributionAssetIds.Contains(a.Id))),
+                    (x, a) => new DistributionEvent(a.Id, x.EventType, x.CreatedAt, x.Summary, x.Facts, x.DocumentAnalysis!.Document!))
+                .AsAsyncEnumerable()
+                .Where(x => !stockIds.Contains(x.AssetId) || x.IsStockEvidence())
+                .ToLookupAsync(x => x.AssetId, cancellationToken: ct);
             var documents = await db.Documents.AsNoTracking()
                 .Where(x => distributionAssetIds.Contains(x.AssetId) && x.PublishedAt <= now)
-                .OrderByDescending(x => x.PublishedAt).ThenByDescending(x => x.DiscoveredAt).ThenByDescending(x => x.Id).ToListAsync(ct);
-            documents = documents.Where(x => DocumentClassificationPolicy.MayReportDistribution(
-                distributionPositions[x.AssetId].Asset!.AssetClass, x.DocumentType, x.SourceCategory, x.SourceType, x.SourceSpecies)).ToList();
-            var noticeIds = documents.Select(x => x.Id).ToArray();
-            var noticeSummaries = noticeIds.Length == 0 ? new Dictionary<Guid, string?>() : await db.Documents.AsNoTracking()
+                .OrderByDescending(x => x.PublishedAt).ThenByDescending(x => x.DiscoveredAt).ThenByDescending(x => x.Id)
+                .AsAsyncEnumerable()
+                .Where(x => DocumentClassificationPolicy.MayReportDistribution(
+                    distributionPositions[x.AssetId].Asset!.AssetClass, x.DocumentType, x.SourceCategory, x.SourceType, x.SourceSpecies))
+                .ToLookupAsync(x => x.AssetId, cancellationToken: ct);
+            var noticeIds = documents.SelectMany(group => group).Select(x => x.Id).ToArray();
+            var noticeSummaries = noticeIds.Length == 0 ? new Dictionary<Guid, NoticeAnalysis?>() : await db.Documents.AsNoTracking()
                 .Where(x => noticeIds.Contains(x.Id))
-                .Select(x => new { x.Id, Summary = db.DocumentAnalyses.Where(a => a.DocumentId == x.Id)
-                    .OrderByDescending(a => a.CreatedAt).Select(a => a.Summary).FirstOrDefault() })
-                .ToDictionaryAsync(x => x.Id, x => x.Summary, ct);
-            var eventsByAsset = events.SelectMany(x => x.AffectedAssets.Select(a => (a.Id, Event: x)))
-                .ToLookup(x => x.Id, x => x.Event);
+                .Select(x => new { x.Id, Analysis = db.DocumentAnalyses.Where(a => a.DocumentId == x.Id)
+                    .OrderByDescending(a => a.CreatedAt).Select(a => new NoticeAnalysis(a.Id, a.Summary)).FirstOrDefault() })
+                .ToDictionaryAsync(x => x.Id, x => x.Analysis, ct);
             var documentItems = new ConcurrentDictionary<Guid, IReadOnlyList<DividendForecastItem>>();
             // Each asset keeps publication order while independent document reads run concurrently.
-            await Parallel.ForEachAsync(documents.GroupBy(x => x.AssetId),
-                new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 4 }, async (assetDocuments, token) =>
+            await Parallel.ForEachAsync(distributionPositions.Values,
+                new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 4 }, async (position, token) =>
             {
-                var position = distributionPositions[assetDocuments.Key];
+                var assetDocuments = documents[position.AssetId];
+                var events = eventsByAsset[position.AssetId];
                 var ticker = position.Asset!.Ticker;
                 if (position.Asset.AssetClass == AssetClass.Fii)
                 {
                     foreach (var document in assetDocuments)
                     {
-                        var summary = noticeSummaries.GetValueOrDefault(document.Id);
-                        var cacheKey = (document.Id, document.FileHash, ticker, summary);
+                        var analysis = noticeSummaries.GetValueOrDefault(document.Id);
+                        var cacheKey = (document.Id, document.FileHash, ticker, analysis?.Id);
                         var notice = await ReadDocumentAsync(document, cacheKey,
-                            text => FiiDistributionNoticeParser.Parse(text ?? "", ticker, summary), token);
+                            text => FiiDistributionNoticeParser.Parse(text ?? "", ticker, analysis?.Summary), token);
                         if (notice is null || !SameMonth(notice.PaymentDate, referenceMonth)) continue;
                         var quantity = QuantityOn(position, notice.BaseDate);
                         documentItems[position.AssetId] = [quantity is > 0
@@ -104,12 +110,14 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
                                 ? new DividendForecastItem(document.AssetId, ticker, null, "Sem histórico de quantidade na data-base",
                                     document.SourceUrl, document.PublishedAt, notice.PaymentDate)
                             : new DividendForecastItem(document.AssetId, ticker, null, "Sem posição na data-base", null, null)];
-                        break;
+                        return;
                     }
+                    if (DividendForecastCalculator.CalculateFii(position, events, referenceMonth, QuantityOn) is { } payment)
+                        documentItems[position.AssetId] = [payment];
                     return;
                 }
 
-                var evidence = DividendForecastCalculator.ReadStockEvidence(eventsByAsset[position.AssetId], now, ticker).ToList();
+                var evidence = DividendForecastCalculator.ReadStockEvidence(events, ticker).ToList();
                 foreach (var document in assetDocuments)
                 {
                     var isNotice = DocumentClassificationPolicy.IsShareholderNotice(document.SourceCategory, document.SourceType, document.SourceSpecies);
@@ -118,7 +126,7 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
                         text => text is null ? [] : DividendForecastCalculator.ParseStockNotices(text, ticker, isNotice), token);
                     if (original.Count > 0)
                         evidence.RemoveAll(x => x.Document.Id == document.Id);
-                    else if (!evidence.Any(x => x.Document.Id == document.Id) && noticeSummaries.GetValueOrDefault(document.Id) is { } summary)
+                    else if (!evidence.Any(x => x.Document.Id == document.Id) && noticeSummaries.GetValueOrDefault(document.Id)?.Summary is { } summary)
                         original = DividendForecastCalculator.ParseStockNotices(summary, ticker, isNotice);
                     evidence.AddRange(DividendForecastCalculator.ToStockEvidence(original, document, isNotice));
                 }
@@ -127,13 +135,8 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
 
             foreach (var (assetId, payments) in documentItems)
             {
-                if (stockIds.Contains(assetId))
-                {
-                    stockItems.RemoveAll(x => x.AssetId == assetId);
-                    stockItems.AddRange(payments);
-                }
-                items[assetId] = payments.FirstOrDefault() ?? new DividendForecastItem(assetId, distributionPositions[assetId].Asset!.Ticker,
-                    null, "Sem pagamento informado neste mês", null, null);
+                if (stockIds.Contains(assetId)) stockItems.AddRange(payments);
+                if (payments.Count > 0) items[assetId] = payments[0];
             }
         }
         var stockPaymentsByAsset = stockItems.ToLookup(x => x.AssetId);
@@ -156,6 +159,8 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
         return new DividendForecastResponse(decimal.Round(ordered.Sum(x => x.EstimatedMonthlyAmount ?? 0), 2), ordered, now, referenceMonth);
     }
 
+    private sealed record NoticeAnalysis(Guid Id, string Summary);
+
     private static bool SameMonth(DateOnly date, DateOnly referenceMonth)
         => date.Year == referenceMonth.Year && date.Month == referenceMonth.Month;
 
@@ -169,7 +174,7 @@ public sealed class DividendForecastService(PrumoDbContext db, IFileStorage? sto
             await using var stream = await storage.OpenReadAsync(document.FilePath, ct);
             var extracted = await extractor.ExtractAsync(stream, ct);
             var result = parse(extracted.Succeeded ? extracted.Text : null);
-            cache?.Set(cacheKey, result, TimeSpan.FromHours(4));
+            cache?.Set(cacheKey, result, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(4) });
             return result;
         }
         catch (IOException) { return parse(null); }
@@ -180,6 +185,15 @@ public sealed record DividendForecastComponent(string Type, decimal AmountPerSha
 public sealed record DividendForecastItem(Guid AssetId, string Ticker, decimal? EstimatedMonthlyAmount, string Source, string? DocumentUrl, DateTimeOffset? ReferenceDate, DateOnly? PaymentDate = null, IReadOnlyList<DividendForecastComponent>? Components = null);
 public sealed record DividendForecastResponse(decimal EstimatedMonthlyAmount, IReadOnlyList<DividendForecastItem> Items, DateTimeOffset GeneratedAt, DateOnly ReferenceMonth);
 public sealed record StockDistributionEvidence(StockDividendNotice Notice, Document Document, string Source);
+
+internal sealed record DistributionEvent(Guid AssetId, InvestmentEventType EventType, DateTimeOffset CreatedAt,
+    string Summary, List<string> Facts, Document Document)
+{
+    public bool IsStockEvidence() => EventType == InvestmentEventType.Distribution
+        ? DocumentClassificationPolicy.MayReportDistribution(AssetClass.BrazilianStock, Document.DocumentType,
+            Document.SourceCategory, Document.SourceType, Document.SourceSpecies)
+        : DocumentClassificationPolicy.IsShareholderNotice(Document.SourceCategory, Document.SourceType, Document.SourceSpecies);
+}
 
 public static partial class DividendForecastCalculator
 {
@@ -192,66 +206,33 @@ public static partial class DividendForecastCalculator
     [GeneratedRegex(@"\b(?:data\s+(?:de|do)\s+pagamento|pagamento|pagos?)(?:\s+(?:será|sera)\s+(?:realizado|efetuado))?\s*(?::|em|no\s+dia|no|para|previsto\s+para)?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PaymentDatePattern();
 
-    public static IReadOnlyList<DividendForecastItem> Calculate(IEnumerable<PortfolioPosition> positions, IEnumerable<InvestmentEvent> events, DateTimeOffset now,
-        DateOnly referenceMonth, Func<PortfolioPosition, DateOnly?, decimal?>? quantityOn = null)
+    internal static DividendForecastItem? CalculateFii(PortfolioPosition position, IEnumerable<DistributionEvent> events,
+        DateOnly referenceMonth, Func<PortfolioPosition, DateOnly?, decimal?> quantityOn)
     {
-        var recentEvents = events.Where(x => x.CreatedAt <= now)
-            .SelectMany(x => x.AffectedAssets.Select(asset => (asset.Id, Event: x)))
-            .Where(x => x.Event.DocumentAnalysis?.Document is { } document && document.PublishedAt <= now)
-            .GroupBy(x => x.Id).ToDictionary(x => x.Key, x => x.Select(y => y.Event).OrderByDescending(y => y.DocumentAnalysis!.Document!.PublishedAt).ThenByDescending(y => y.CreatedAt).ToList());
-        var result = new List<DividendForecastItem>();
-        foreach (var position in positions.Where(x => x.Asset is not null))
+        // The latest unambiguous distribution establishes the amount, subject to entitlement on the base date.
+        foreach (var group in events.OrderByDescending(x => x.Document.PublishedAt).ThenByDescending(x => x.CreatedAt)
+            .GroupBy(x => x.Document.Id))
         {
-            // For FIIs, the latest explicit distribution per quota is the best available monthly reference.
-            // A document can announce a value without establishing the investor's entitlement to it.
-            if (position.Asset!.AssetClass == AssetClass.Fii && recentEvents.TryGetValue(position.AssetId, out var assetEvents)
-                && assetEvents.Any(x => x.EventType == InvestmentEventType.Distribution))
-            {
-                foreach (var group in assetEvents.Where(x => x.EventType == InvestmentEventType.Distribution).GroupBy(x => x.DocumentAnalysis!.DocumentId))
-                {
-                    var parsed = group.Select(TryReadPerUnitAmount).ToList();
-                    var amounts = parsed.Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToList();
-                    var paymentDates = group.Select(TryReadPaymentDate).Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToList();
-                    if (!parsed.All(x => x.HasValue) || amounts.Count != 1 || paymentDates.Count != 1
-                        || paymentDates[0].Year != referenceMonth.Year || paymentDates[0].Month != referenceMonth.Month) continue;
-                    var baseDate = FiiDistributionNoticeParser.ReadAnalysisBaseDate(string.Join("\n", group.SelectMany(x => x.Facts.Append(x.Summary))));
-                    var quantity = quantityOn is null ? position.Quantity : quantityOn(position, baseDate);
-                    if (quantity is <= 0) break;
-                    var document = group.First().DocumentAnalysis!.Document!;
-                    result.Add(new(position.AssetId, position.Asset.Ticker,
-                        quantity is { } knownQuantity ? decimal.Round(amounts[0] * knownQuantity, 2) : null,
-                        quantity.HasValue ? "Documento analisado" : "Sem histórico de quantidade na data-base",
-                        document.SourceUrl, document.PublishedAt, paymentDates[0]));
-                    break;
-                }
-                if (result.Any(x => x.AssetId == position.AssetId)) continue;
-            }
-
-            if (position.Asset.AssetClass == AssetClass.BrazilianStock && recentEvents.TryGetValue(position.AssetId, out var stockEvents))
-            {
-                var payments = BuildStockItems(position, ReadStockEvidence(stockEvents, now, position.Asset.Ticker), referenceMonth, quantityOn);
-                if (payments.Count > 0)
-                {
-                    result.AddRange(payments);
-                    continue;
-                }
-            }
-
-            result.Add(new(position.AssetId, position.Asset.Ticker, null, "Sem pagamento informado neste mês", null, null));
+            var amounts = group.Select(TryReadPerUnitAmount).Distinct().ToList();
+            var paymentDates = group.Select(TryReadPaymentDate).OfType<DateOnly>().Distinct().ToList();
+            if (amounts.Count != 1 || amounts[0] is not { } amount || paymentDates.Count != 1
+                || paymentDates[0].Year != referenceMonth.Year || paymentDates[0].Month != referenceMonth.Month) continue;
+            var baseDate = FiiDistributionNoticeParser.ReadAnalysisBaseDate(string.Join("\n", group.SelectMany(x => x.Facts.Append(x.Summary))));
+            var quantity = quantityOn(position, baseDate);
+            if (quantity is <= 0) break;
+            var document = group.First().Document;
+            return new(position.AssetId, position.Asset!.Ticker,
+                quantity is { } knownQuantity ? decimal.Round(amount * knownQuantity, 2) : null,
+                quantity.HasValue ? "Documento analisado" : "Sem histórico de quantidade na data-base",
+                document.SourceUrl, document.PublishedAt, paymentDates[0]);
         }
-        return result.OrderBy(x => x.PaymentDate is null).ThenBy(x => x.PaymentDate)
-            .ThenBy(x => x.Ticker, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.AssetId).ToList();
+        return null;
     }
 
-    public static IEnumerable<StockDistributionEvidence> ReadStockEvidence(IEnumerable<InvestmentEvent> events, DateTimeOffset now, string ticker)
-        => events.Where(x => x.CreatedAt <= now && x.DocumentAnalysis?.Document is { } document && document.PublishedAt <= now
-                && (x.EventType == InvestmentEventType.Distribution
-                    || DocumentClassificationPolicy.IsShareholderNotice(document.SourceCategory, document.SourceType, document.SourceSpecies))
-                && DocumentClassificationPolicy.MayReportDistribution(AssetClass.BrazilianStock, document.DocumentType,
-                    document.SourceCategory, document.SourceType, document.SourceSpecies))
-            .GroupBy(x => x.DocumentAnalysis!.DocumentId)
+    internal static IEnumerable<StockDistributionEvidence> ReadStockEvidence(IEnumerable<DistributionEvent> events, string ticker)
+        => events.GroupBy(x => x.Document.Id)
             .SelectMany(group => ParseStockEvidence(string.Join("\n", group.SelectMany(x => x.Facts.Append(x.Summary)).Distinct()),
-                group.First().DocumentAnalysis!.Document!, ticker));
+                group.First().Document, ticker));
 
     internal static IReadOnlyList<StockDistributionEvidence> ParseStockEvidence(string text, Document document, string ticker)
     {
@@ -319,7 +300,7 @@ public static partial class DividendForecastCalculator
             basis.ToString(), notice.GrossAmountPerShare, evidence.Document.SourceUrl, evidence.Document.PublishedAt);
     }
 
-    private static decimal? TryReadPerUnitAmount(InvestmentEvent item)
+    private static decimal? TryReadPerUnitAmount(DistributionEvent item)
     {
         var values = new HashSet<decimal>();
         foreach (var fact in item.Facts.Append(item.Summary))
@@ -334,7 +315,7 @@ public static partial class DividendForecastCalculator
         return values.Count == 1 ? values.Single() : null;
     }
 
-    private static DateOnly? TryReadPaymentDate(InvestmentEvent item)
+    private static DateOnly? TryReadPaymentDate(DistributionEvent item)
     {
         var dates = new HashSet<DateOnly>();
         foreach (var fact in item.Facts.Append(item.Summary))

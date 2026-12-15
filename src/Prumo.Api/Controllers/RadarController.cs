@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Prumo.Domain.Entities;
@@ -64,14 +66,18 @@ public sealed class RadarController : ControllerBase
     public async Task<ActionResult<object>> GetNotificationVersion([FromQuery] Guid portfolioId, CancellationToken ct)
     {
         if (!await db.Portfolios.AnyAsync(x => x.Id == portfolioId, ct)) return NotFound();
-        var states = await db.PortfolioAssessments.AsNoTracking().Where(x => x.PortfolioId == portfolioId)
-            .OrderBy(x => x.Id).Select(x => new { x.Id, x.Status, x.UserState, x.GeneratedAt, x.InvestmentEventVersion, EventVersion = x.InvestmentEvent!.Version }).ToListAsync(ct);
-        var positions = await db.PortfolioPositions.AsNoTracking().Where(x => x.PortfolioId == portfolioId)
-            .OrderBy(x => x.Id).Select(x => new { x.Id, x.UpdatedAt, x.Asset!.AssetClass }).ToListAsync(ct);
-        var targets = await db.TargetAllocations.AsNoTracking().Where(x => x.PortfolioId == portfolioId).OrderBy(x => x.AssetClass)
-            .Select(x => new { x.AssetClass, x.TargetPercentage }).ToListAsync(ct);
-        var canonical = System.Text.Json.JsonSerializer.Serialize(new { states, positions, targets, Policy = PortfolioImpactAssessmentService.CurrentVersion });
-        var version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical)));
+        var states = db.PortfolioAssessments.AsNoTracking().Where(x => x.PortfolioId == portfolioId)
+            .OrderBy(x => x.Id).Select(x => new { x.Id, x.Status, x.UserState, x.GeneratedAt, x.InvestmentEventVersion, EventVersion = x.InvestmentEvent!.Version }).AsAsyncEnumerable();
+        var positions = db.PortfolioPositions.AsNoTracking().Where(x => x.PortfolioId == portfolioId)
+            .OrderBy(x => x.Id).Select(x => new { x.Id, x.UpdatedAt, x.Asset!.AssetClass }).AsAsyncEnumerable();
+        var targets = db.TargetAllocations.AsNoTracking().Where(x => x.PortfolioId == portfolioId).OrderBy(x => x.AssetClass)
+            .Select(x => new { x.AssetClass, x.TargetPercentage }).AsAsyncEnumerable();
+        // Serialize the ordered queries sequentially into the hash, preserving the canonical JSON.
+        using var hash = SHA256.Create();
+        await using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        await JsonSerializer.SerializeAsync(stream, new { states, positions, targets, Policy = PortfolioImpactAssessmentService.CurrentVersion }, cancellationToken: ct);
+        await stream.FlushFinalBlockAsync(ct);
+        var version = Convert.ToHexString(hash.Hash!);
         return Ok(new { version });
     }
 

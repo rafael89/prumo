@@ -148,6 +148,15 @@ public sealed class PerformanceOptimizationTests
         var controller = new RadarController(db);
         async Task<string> Version() => JsonSerializer.Serialize(Assert.IsType<OkObjectResult>((await controller.GetNotificationVersion(portfolio.Id, TestContext.Current.CancellationToken)).Result).Value);
         var initial = await Version();
+        var canonical = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            states = new[] { new { assessment.Id, assessment.Status, assessment.UserState, assessment.GeneratedAt, assessment.InvestmentEventVersion, EventVersion = assessment.InvestmentEvent!.Version } },
+            positions = portfolio.Positions.Select(x => new { x.Id, x.UpdatedAt, asset.AssetClass }),
+            targets = Array.Empty<object>(),
+            Policy = PortfolioImpactAssessmentService.CurrentVersion
+        });
+        var version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(canonical));
+        Assert.Equal(JsonSerializer.Serialize(new { version }), initial);
         Assert.Equal(initial, await Version());
         assessment.MarkSeen();
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);

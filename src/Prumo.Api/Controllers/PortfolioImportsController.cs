@@ -39,8 +39,9 @@ public sealed class PortfolioImportsController : ControllerBase
         var importer = importers.FirstOrDefault(candidate => candidate.CanHandle(file.FileName, file.ContentType, header));
         if (importer is null) return BadRequest("Formato não suportado. Envie o relatório consolidado da B3 em XLSX.");
         stream.Position = 0;
+        var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
+        stream.Position = 0;
         var normalized = await importer.ParseAsync(stream, ct);
-        var hash = Convert.ToHexString(SHA256.HashData(await ReadAllAsync(file, ct))).ToLowerInvariant();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (db.Database.IsRelational())
             await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Portfolios\" WHERE \"Id\" = {portfolioId} FOR UPDATE", ct);
@@ -169,7 +170,6 @@ public sealed class PortfolioImportsController : ControllerBase
         }
         return new(session.Id, normalized.Source, normalized.ReferenceDate, newItems, updated, [], warnings, normalized.Errors, canConfirm);
     }
-    private static async Task<byte[]> ReadAllAsync(IFormFile file, CancellationToken ct) { await using var stream = file.OpenReadStream(); using var memory = new MemoryStream(); await stream.CopyToAsync(memory, ct); return memory.ToArray(); }
 }
 
 public sealed record ImportPreviewDto(Guid ImportSessionId, PortfolioImportSource Source, DateTimeOffset? ReferenceDate, IReadOnlyList<string> NewAssets, IReadOnlyList<string> UpdatedPositions, IReadOnlyList<string> UnchangedPositions, IReadOnlyList<string> Warnings, IReadOnlyList<string> Errors, bool CanConfirm);

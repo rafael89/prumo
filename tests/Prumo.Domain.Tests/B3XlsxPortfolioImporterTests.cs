@@ -56,6 +56,22 @@ public sealed class B3XlsxPortfolioImporterTests
     }
 
     [Fact]
+    public async Task Rejects_a_late_formula_even_if_negotiation_headers_are_unrecognized()
+    {
+        await using var stream = Fixture();
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            using var sheet = zip.GetEntry("xl/worksheets/sheet5.xml")!.Open();
+            sheet.SetLength(0);
+            using var writer = new StreamWriter(sheet);
+            writer.Write("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row/><row><c r="A2"><f>1+1</f></c></row></sheetData></worksheet>""");
+        }
+        stream.Position = 0;
+        var result = await new B3XlsxPortfolioImporter().ParseAsync(stream, TestContext.Current.CancellationToken);
+        Assert.Contains(result.Errors, error => error.Contains("fórmulas", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task Rejects_missing_expected_header()
     {
         await using var stream = Fixture(invalidHeader: true);
