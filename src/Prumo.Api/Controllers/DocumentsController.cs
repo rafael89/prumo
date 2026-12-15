@@ -180,17 +180,20 @@ public sealed class DocumentsController : ControllerBase
             .Select(document => new
             {
                 document.ProcessingStatus,
-                HasActiveJob = dbContext.ProcessingJobs.Any(job => job.DocumentId == document.Id
+                NextJobAt = dbContext.ProcessingJobs.Where(job => job.DocumentId == document.Id
                     && (analysisEnabled || job.JobType == ProcessingJobType.DownloadDocument)
                     && (job.Status == ProcessingJobStatus.Queued || job.Status == ProcessingJobStatus.Processing))
+                    .Min(job => (DateTimeOffset?)job.AvailableAt)
             })
             .GroupBy(_ => 1)
             .Select(group => new
             {
-                Processing = group.Count(item => item.HasActiveJob && item.ProcessingStatus == DocumentProcessingStatus.Processing),
-                Pending = group.Count(item => item.HasActiveJob && (item.ProcessingStatus == DocumentProcessingStatus.Discovered
-                    || item.ProcessingStatus == DocumentProcessingStatus.Downloaded || item.ProcessingStatus == DocumentProcessingStatus.WaitingProcessing)),
-                Failed = group.Count(item => item.ProcessingStatus == DocumentProcessingStatus.Error)
+                Processing = group.Count(item => item.NextJobAt != null && item.ProcessingStatus == DocumentProcessingStatus.Processing),
+                Pending = group.Count(item => item.NextJobAt != null && (item.ProcessingStatus == DocumentProcessingStatus.Discovered
+                    || item.ProcessingStatus == DocumentProcessingStatus.Downloaded || item.ProcessingStatus == DocumentProcessingStatus.WaitingProcessing
+                    || item.ProcessingStatus == DocumentProcessingStatus.Error)),
+                Failed = group.Count(item => item.NextJobAt == null && item.ProcessingStatus == DocumentProcessingStatus.Error),
+                NextJobAt = group.Min(item => item.NextJobAt)
             })
             .SingleOrDefaultAsync(cancellationToken);
         var processing = counts?.Processing ?? 0;
@@ -204,7 +207,7 @@ public sealed class DocumentsController : ControllerBase
             "Failed" => "Não foi possível processar um ou mais documentos.",
             _ => "Nenhum processamento pendente."
         };
-        return Ok(new ProcessingStatusResponse(state, pending + processing, failed, message));
+        return Ok(new ProcessingStatusResponse(state, pending + processing, failed, message, counts?.NextJobAt));
     }
 
     [HttpGet("documents/{documentId:guid}/analysis")]
@@ -316,8 +319,10 @@ public sealed class DocumentsController : ControllerBase
             }
 
             var documentJobs = jobs.Where(item => item.DocumentId == document.Id).ToList();
-            var job = documentJobs.FirstOrDefault(item => item.Status is ProcessingJobStatus.Queued or ProcessingJobStatus.Processing)
-                ?? documentJobs.FirstOrDefault(item => item.JobType == ProcessingJobType.AnalyzeDocument);
+            var job = documentJobs.FirstOrDefault(item => item.Status == ProcessingJobStatus.Processing)
+                ?? documentJobs.FirstOrDefault(item => item.Status == ProcessingJobStatus.Queued && item.LastError != null)
+                ?? documentJobs.FirstOrDefault(item => item.Status == ProcessingJobStatus.Queued)
+                ?? documentJobs.FirstOrDefault();
             return job is null ? document : document with { JobStatus = job.Status.ToString(), Attempts = job.Attempts, RetryAt = job.Status == ProcessingJobStatus.Queued ? job.AvailableAt : null, LastError = job.LastError };
         }).ToList();
     }
@@ -373,7 +378,7 @@ public sealed record DocumentResponse(
 public sealed record ReprocessFailedDocumentsRequest(string? ErrorContains = null);
 public sealed record ReprocessFailedDocumentsResponse(int RequeuedCount);
 
-public sealed record ProcessingStatusResponse(string Status, int ActiveCount, int FailedCount, string Message);
+public sealed record ProcessingStatusResponse(string Status, int ActiveCount, int FailedCount, string Message, DateTimeOffset? NextJobAt);
 
 public sealed record DocumentAnalysisResponse(
     Guid Id,

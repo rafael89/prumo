@@ -8,6 +8,7 @@ using Prumo.Domain.Entities;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Persistence;
 using Prumo.Infrastructure.Documents;
+using Prumo.Infrastructure.Logging;
 
 namespace Prumo.Worker;
 
@@ -51,12 +52,13 @@ public sealed class DocumentDownloadWorker : BackgroundService
         }
     }
 
-    private async Task ProcessNextAsync(CancellationToken cancellationToken)
+    internal async Task ProcessNextAsync(CancellationToken cancellationToken)
     {
         using var scope = scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<PrumoDbContext>();
         var queue = scope.ServiceProvider.GetRequiredService<IProcessingJobQueue>();
-        var job = await queue.ReserveNextAsync(DateTimeOffset.UtcNow, options.Lease, options.MaxAttempts, ProcessingJobType.DownloadDocument, cancellationToken);
+        var attemptLimit = Math.Max(options.MaxAttempts, DocumentDownloadRetryPolicy.MaxAttempts);
+        var job = await queue.ReserveNextAsync(DateTimeOffset.UtcNow, options.Lease, attemptLimit, ProcessingJobType.DownloadDocument, cancellationToken);
         if (job is null)
         {
             metrics.SetBacklog(ProcessingJobType.DownloadDocument, 0);
@@ -134,16 +136,20 @@ public sealed class DocumentDownloadWorker : BackgroundService
                 return;
             }
 
-            var retry = persistedJob.Fail(DateTimeOffset.UtcNow, exception.Message, options.MaxAttempts, options.RetryDelay);
-            if (persistedJob.Document is not null) persistedJob.Document.MarkError();
+            var outage = exception is HttpRequestException http && DocumentDownloadRetryPolicy.IsTemporaryOutage(http.StatusCode);
+            var maxAttempts = outage ? DocumentDownloadRetryPolicy.MaxAttempts : options.MaxAttempts;
+            var delay = outage ? DocumentDownloadRetryPolicy.DelayAfter(persistedJob.Attempts) : options.RetryDelay;
+            var retry = persistedJob.Fail(DateTimeOffset.UtcNow, exception.Message, maxAttempts, delay);
+            if (retry) persistedJob.Document?.MarkPendingDownload();
+            else persistedJob.Document?.MarkError();
             await dbContext.SaveChangesAsync(cancellationToken);
             if (retry)
             {
-                logger.LogWarning(exception, "Falha transitória no job {JobId}; retry=true; tentativa={Attempt}/{MaxAttempts}", persistedJob.Id, persistedJob.Attempts, options.MaxAttempts);
+                logger.LogWarning(DocumentLogEvents.AutomaticRecovery, exception, "Falha transitória no job {JobId}; retry=true; tentativa={Attempt}/{MaxAttempts}; próxima tentativa={RetryAt}", persistedJob.Id, persistedJob.Attempts, maxAttempts, persistedJob.AvailableAt);
             }
             else
             {
-                logger.LogError(exception, "Falha permanente no job {JobId}; retry=false; tentativa={Attempt}/{MaxAttempts}", persistedJob.Id, persistedJob.Attempts, options.MaxAttempts);
+                logger.LogError(exception, "Tentativas esgotadas no job {JobId}; documento={DocumentId}; retry=false; tentativa={Attempt}", persistedJob.Id, persistedJob.DocumentId, persistedJob.Attempts);
             }
         }
     }

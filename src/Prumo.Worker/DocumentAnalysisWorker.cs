@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Prumo.Application.Abstractions;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Ai;
+using Prumo.Infrastructure.Logging;
 using Prumo.Infrastructure.Persistence;
 
 namespace Prumo.Worker;
@@ -96,7 +97,7 @@ public sealed class DocumentAnalysisWorker : BackgroundService
     private static Task<bool> HasActivePositionAsync(PrumoDbContext dbContext, Guid assetId, CancellationToken cancellationToken) =>
         dbContext.PortfolioPositions.AnyAsync(position => position.AssetId == assetId && position.Quantity > 0, cancellationToken);
 
-    private async Task FailJobAsync(PrumoDbContext dbContext, Guid jobId, string error, Exception exception, CancellationToken cancellationToken)
+    internal async Task FailJobAsync(PrumoDbContext dbContext, Guid jobId, string error, Exception exception, CancellationToken cancellationToken)
     {
         dbContext.ChangeTracker.Clear();
         var job = await dbContext.ProcessingJobs.Include(item => item.Document).SingleOrDefaultAsync(item => item.Id == jobId, cancellationToken);
@@ -126,10 +127,13 @@ public sealed class DocumentAnalysisWorker : BackgroundService
             : ComputeRetryDelay(job.Attempts);
         if (retryDelay > options.MaxRetryDelay) retryDelay = options.MaxRetryDelay;
         var retry = job.Fail(DateTimeOffset.UtcNow, error, options.MaxAttempts, retryDelay);
-        if (job.Document is not null) job.Document.MarkError();
-
+        if (retry) job.Document?.MarkWaitingProcessing();
+        else job.Document?.MarkError();
         await dbContext.SaveChangesAsync(cancellationToken);
-        logger.LogError(exception, "Falha no job de analise {JobId}; retry={Retry}; tentativa={Attempt}/{MaxAttempts}; erro={Error}", job.Id, retry, job.Attempts, options.MaxAttempts, error);
+        if (retry)
+            logger.LogWarning(DocumentLogEvents.AutomaticRecovery, exception, "Falha transitória na análise {JobId}; tentativa={Attempt}/{MaxAttempts}; próxima tentativa={RetryAt}", job.Id, job.Attempts, options.MaxAttempts, job.AvailableAt);
+        else
+            logger.LogError(exception, "Tentativas esgotadas na análise {JobId}; documento={DocumentId}; tentativa={Attempt}/{MaxAttempts}; erro={Error}", job.Id, job.DocumentId, job.Attempts, options.MaxAttempts, error);
     }
 
     private static bool IsTransient(Exception exception) => exception is HttpRequestException or TaskCanceledException or TimeoutException;

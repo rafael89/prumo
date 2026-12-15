@@ -10,7 +10,7 @@ import { apiBaseUrl } from '../api/client'
 const apiUrl = apiBaseUrl
 type DocumentItem = { id: string; ticker: string; assetName: string; documentType: number; sourceType: string | null; sourceName: string; publishedAt: string; processingStatus: number; processedAt: string | null; sourceUrl: string; ignoredReason: string | null; lastError: string | null; jobStatus: string | null; retryAt: string | null }
 type DocumentsResponse = { items: DocumentItem[]; page: number; totalItems: number; totalPages: number }
-type ProcessingStatus = { activeCount: number; failedCount: number }
+type ProcessingStatus = { activeCount: number; failedCount: number; nextJobAt: string | null }
 type PortfolioAssessment = { priority: string; currentWeight: number; currentValue: number | null; requiresAttention: boolean; portfolioImpactText: string; actionRequirement: string; capitalDecisionImpact: string }
 type DocumentAnalysis = { importance: string; classification: string; summary: string; impact: string; portfolioImpact: string; portfolioAssessment: PortfolioAssessment | null; suggestedAction: string; requiresAction: boolean; confidence: number; model: string; promptVersion: string; affectedAssets: string[]; createdAt: string; publishedAt: string }
 type DocumentsSectionProps = { portfolioId: string; selectedDocumentId: string | null; setSelectedDocumentId: (id: string | null) => void }
@@ -44,12 +44,16 @@ function documentTypeLabel(document: DocumentItem) {
   return documentTypeOptions[document?.documentType] ?? document?.sourceType ?? 'Documento'
 }
 
+function statusLabel(document: DocumentItem) {
+  return document.retryAt && document.lastError ? 'Nova tentativa agendada' : processingStatuses[document.processingStatus] ?? 'Desconhecido'
+}
+
 function DocumentJobDetails({ document }: { document: DocumentItem | null }) {
   if (!document?.lastError) return null
-  return <div className="document-job-details mt-8 mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
-    <p className="font-semibold">Último erro ({document.jobStatus ?? 'Falha'})</p>
+  const colors = document.retryAt ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-rose-200 bg-rose-50 text-rose-900'
+  return <div className={`document-job-details mt-8 mb-6 rounded-2xl border p-4 text-sm ${colors}`}>
+    <p className="font-semibold">{document.retryAt ? `Próxima tentativa em ${formatDate(document.retryAt)}` : 'Último erro'}</p>
     <p className="mt-2 wrap-break-word">{document.lastError}</p>
-    {document.retryAt && <p className="mt-2 text-xs">Próxima tentativa: {formatDate(document.retryAt)}</p>}
   </div>
 }
 
@@ -64,7 +68,17 @@ export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedD
     mutationFn: () => sendJson<{ requeuedCount: number }>(`/api/portfolios/${portfolioId}/documents/reprocess-failed`, { errorContains: errorFilter.trim() || null }),
     onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['documents'] }); await queryClient.invalidateQueries({ queryKey: ['document-processing-status'] }) },
   })
-  const processingStatus = useQuery({ queryKey: ['document-processing-status', portfolioId], queryFn: () => getJson<ProcessingStatus>(`/api/portfolios/${portfolioId}/document-processing-status`), enabled: Boolean(portfolioId), refetchInterval: query => query.state.data?.activeCount ? 2000 : 30000 })
+  const processingStatus = useQuery({
+    queryKey: ['document-processing-status', portfolioId],
+    queryFn: () => getJson<ProcessingStatus>(`/api/portfolios/${portfolioId}/document-processing-status`),
+    enabled: Boolean(portfolioId),
+    refetchInterval: query => {
+      const status = query.state.data
+      if (!status?.activeCount) return 30000
+      const wait = status.nextJobAt ? Date.parse(status.nextJobAt) - Date.now() : 0
+      return Math.max(2000, Math.min(wait, 30000))
+    },
+  })
 
   const documents = useQuery({
     queryKey: ['documents', portfolioId, documentPage, documentFilter, documentStatus, documentTypeFilter],
@@ -149,16 +163,16 @@ export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedD
             const isSelected = document.id === selectedDocument?.id
             return <button id={`document-${document.id}`} key={document.id} type="button" onClick={() => setSelectedDocumentId(document.id)} className={`scroll-mt-28 flex w-full items-center justify-between gap-4 py-3 text-left text-sm transition ${isSelected ? 'text-slate-950' : 'text-slate-700 hover:text-slate-950'}`}>
               <div className="min-w-0"><strong>{document.ticker}</strong><span className="ml-3 text-slate-500">{document.sourceName}</span><p className="mt-1 truncate text-xs text-slate-500">{formatDate(document.publishedAt)} - {documentTypeLabel(document)}</p></div>
-              <span className={`inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1 text-xs ${isSelected ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}>{[2, 3].includes(document.processingStatus) && <FontAwesomeIcon icon={faSpinner} spin />}{processingStatuses[document.processingStatus] ?? 'Desconhecido'}</span>
+              <span className={`inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1 text-xs ${isSelected ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}>{!document.retryAt && [2, 3].includes(document.processingStatus) && <FontAwesomeIcon icon={faSpinner} spin />}{statusLabel(document)}</span>
             </button>
           })}
         </div>
         {documents.data && <Pagination page={documents.data.page} totalPages={documents.data.totalPages} onPageChange={setDocumentPage} />}
-        <DocumentJobDetails document={selectedDocument} />
       </div>
       <section id="document-details" className="scroll-mt-6 rounded-[1.75rem] border border-slate-200 bg-white p-6 shadow-sm">
         {!selectedDocument && <p className="text-sm text-slate-500">Selecione um documento para ver os detalhes.</p>}
-        {selectedDocument && <div className="space-y-6"><div className="border-b border-slate-200 pb-4"><p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">Detalhe do documento</p><h2 className="mt-3 text-3xl font-semibold">{selectedDocument.ticker}</h2><p className="mt-2 text-sm text-slate-500">{selectedDocument.assetName} - {selectedDocument.sourceName}</p><div className="mt-4 grid gap-2 text-sm text-slate-600 md:grid-cols-2"><span>Publicado em {formatDate(selectedDocument.publishedAt)}</span><span>Status {processingStatuses[selectedDocument.processingStatus] ?? 'Desconhecido'}</span><span>Processado em {formatDate(selectedDocument.processedAt)}</span><a href={officialDocumentUrl(selectedDocument.sourceUrl)} target="_blank" rel="noreferrer" className="text-amber-700 hover:text-amber-800"><FontAwesomeIcon icon={faArrowUpRightFromSquare} className="mr-2" />Exibir documento oficial</a></div></div>
+        {selectedDocument && <div className="space-y-6"><div className="border-b border-slate-200 pb-4"><p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">Detalhe do documento</p><h2 className="mt-3 text-3xl font-semibold">{selectedDocument.ticker}</h2><p className="mt-2 text-sm text-slate-500">{selectedDocument.assetName} - {selectedDocument.sourceName}</p><div className="mt-4 grid gap-2 text-sm text-slate-600 md:grid-cols-2"><span>Publicado em {formatDate(selectedDocument.publishedAt)}</span><span>Status {statusLabel(selectedDocument)}</span><span>Processado em {formatDate(selectedDocument.processedAt)}</span><a href={officialDocumentUrl(selectedDocument.sourceUrl)} target="_blank" rel="noreferrer" className="text-amber-700 hover:text-amber-800"><FontAwesomeIcon icon={faArrowUpRightFromSquare} className="mr-2" />Exibir documento oficial</a></div></div>
+          <DocumentJobDetails document={selectedDocument} />
           {selectedDocument.ignoredReason && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             <p className="font-semibold">Documento ignorado</p>
             <p className="mt-2 wrap-break-word">{selectedDocument.ignoredReason}</p>

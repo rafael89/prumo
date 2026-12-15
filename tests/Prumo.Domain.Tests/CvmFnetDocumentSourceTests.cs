@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.DocumentSources;
+using Prumo.Infrastructure.Logging;
 
 namespace Prumo.Domain.Tests;
 
@@ -219,6 +220,10 @@ public sealed class CvmFnetDocumentSourceTests
     [Theory]
     [InlineData(520, true, LogLevel.Information, 3)]
     [InlineData(520, false, LogLevel.Warning, 3)]
+    [InlineData(502, true, LogLevel.Warning, 1)]
+    [InlineData(503, true, LogLevel.Warning, 1)]
+    [InlineData(504, true, LogLevel.Warning, 1)]
+    [InlineData(502, false, LogLevel.Warning, 1)]
     [InlineData(403, true, LogLevel.Warning, 1)]
     public async Task MantemFallbackENivelDeLogConformeDisponibilidadeDoCsv(int status, bool csvAvailable, LogLevel expectedLevel, int expectedAttempts)
     {
@@ -233,6 +238,7 @@ public sealed class CvmFnetDocumentSourceTests
         Assert.Equal(expectedAttempts, handler.FailedEndpointRequests);
         var failure = Assert.Single(logger.Entries, entry => entry.Message.Contains("FNET direto indisponível", StringComparison.Ordinal));
         Assert.Equal(expectedLevel, failure.Level);
+        Assert.Equal(csvAvailable && status is 502 or 503 or 504 or 520, failure.Id == DocumentLogEvents.AutomaticRecovery);
         if (csvAvailable && status == 520)
             Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
     }
@@ -278,11 +284,11 @@ public sealed class CvmFnetDocumentSourceTests
 
     private sealed class RecordingLogger : ILogger<CvmFnetDocumentSource>
     {
-        public List<(LogLevel Level, string Message)> Entries { get; } = new();
+        public List<(LogLevel Level, string Message, EventId Id)> Entries { get; } = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Entries.Add((logLevel, formatter(state, exception)));
+            Entries.Add((logLevel, formatter(state, exception), eventId));
     }
 
     private sealed class FailingFnetHandler(int failures, int status = 520, bool csvAvailable = true, int failureStart = 0, bool failManager = false, Action? onFailure = null) : HttpMessageHandler

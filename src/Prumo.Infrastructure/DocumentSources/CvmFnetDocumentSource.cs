@@ -8,6 +8,8 @@ using Microsoft.Extensions.Options;
 using Prumo.Application.Abstractions;
 using Prumo.Application.Documents;
 using Prumo.Domain.Enums;
+using Prumo.Infrastructure.Documents;
+using Prumo.Infrastructure.Logging;
 
 namespace Prumo.Infrastructure.DocumentSources;
 
@@ -346,8 +348,11 @@ public sealed class CvmFnetDocumentSource : IDocumentSource
         {
             if (directFailureWarnings.Add($"FNET:http:{(int?)exception.StatusCode ?? 0}"))
             {
-                if ((int?)exception.StatusCode == 520 && csvAvailable)
-                    logger.LogInformation("FNET direto indisponível após retentativas; CSV consultado com sucesso, preservando páginas já obtidas (primeiro ticker afetado: {Ticker}, HTTP {StatusCode})", asset.Ticker, 520);
+                if (csvAvailable && DocumentDownloadRetryPolicy.IsTemporaryOutage(exception.StatusCode))
+                {
+                    var level = (int?)exception.StatusCode == 520 ? LogLevel.Information : LogLevel.Warning;
+                    logger.Log(level, DocumentLogEvents.AutomaticRecovery, exception, "FNET direto indisponível; CSV consultado com sucesso, preservando páginas já obtidas (primeiro ticker afetado: {Ticker}, HTTP {StatusCode})", asset.Ticker, (int?)exception.StatusCode);
+                }
                 else
                     logger.LogWarning(exception, "FNET direto indisponível; CSV disponível: {CsvAvailable}; preservando páginas já obtidas (primeiro ticker afetado: {Ticker}, HTTP {StatusCode})", csvAvailable, asset.Ticker, (int?)exception.StatusCode ?? 0);
             }

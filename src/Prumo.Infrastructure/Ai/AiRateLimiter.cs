@@ -3,6 +3,7 @@ using System.Net;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Prumo.Application.Abstractions;
+using Prumo.Infrastructure.Logging;
 
 namespace Prumo.Infrastructure.Ai;
 
@@ -135,7 +136,7 @@ public sealed class RateLimitedAiAnalysisService : IAiAnalysisService
         }
         catch (AiProviderRateLimitException exception)
         {
-            logger.LogWarning("AI provider rate limited request; provider={Provider}; model={Model}; retryAfterSeconds={RetryAfterSeconds}", inner.GetType().Name, Model, exception.RetryAfter?.TotalSeconds);
+            logger.LogWarning(DocumentLogEvents.AutomaticRecovery, "AI provider rate limited request; provider={Provider}; model={Model}; retryAfterSeconds={RetryAfterSeconds}", inner.GetType().Name, Model, exception.RetryAfter?.TotalSeconds);
             throw;
         }
     }

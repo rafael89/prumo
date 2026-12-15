@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Prumo.Infrastructure.Logging;
 
 namespace Prumo.Infrastructure.Notifications;
 
@@ -79,6 +80,8 @@ public sealed class DiscordLogLoggerProvider(IDiscordLogNotifier notifier, IOpti
         public bool IsEnabled(LogLevel level) => options.Value.Enabled && !string.IsNullOrWhiteSpace(options.Value.WebhookUrl) && level >= options.Value.ParsedMinimumLevel;
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
+            // Keep automatic retries and fallbacks in local logs without paging the user.
+            if (level < LogLevel.Error && id == DocumentLogEvents.AutomaticRecovery && id.Name == DocumentLogEvents.AutomaticRecovery.Name) return;
             if (IsEnabled(level)) notifier.Enqueue(new DiscordLogNotification(service, level, category, id, formatter(state, exception), exception, DateTimeOffset.UtcNow));
         }
     }

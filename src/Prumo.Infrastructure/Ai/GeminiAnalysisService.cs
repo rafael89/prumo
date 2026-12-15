@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Prumo.Application.Abstractions;
 using Prumo.Application.Documents;
+using Prumo.Infrastructure.Logging;
 
 namespace Prumo.Infrastructure.Ai;
 
@@ -41,12 +42,12 @@ public sealed class GeminiAnalysisService : IAiAnalysisService
         }
         catch (AiProviderRateLimitException) when (HasFallbackModel())
         {
-            logger.LogInformation("Quota do modelo Gemini excedida; tentando fallback model={FallbackModel}; primaryModel={PrimaryModel}", options.FallbackModel, options.Model);
+            logger.LogInformation(DocumentLogEvents.AutomaticRecovery, "Quota do modelo Gemini excedida; tentando fallback model={FallbackModel}; primaryModel={PrimaryModel}", options.FallbackModel, options.Model);
             return await AnalyzeWithRetryAsync(options.FallbackModel, documentText, context, cancellationToken);
         }
         catch (HttpRequestException exception) when (HasFallbackModel() && IsTemporaryProviderFailure(exception))
         {
-            logger.LogWarning(exception, "Modelo Gemini indisponível; tentando fallback model={FallbackModel}; primaryModel={PrimaryModel}", options.FallbackModel, options.Model);
+            logger.LogWarning(DocumentLogEvents.AutomaticRecovery, exception, "Modelo Gemini indisponível; tentando fallback model={FallbackModel}; primaryModel={PrimaryModel}", options.FallbackModel, options.Model);
             return await AnalyzeWithRetryAsync(options.FallbackModel, documentText, context, cancellationToken);
         }
     }
@@ -67,7 +68,7 @@ public sealed class GeminiAnalysisService : IAiAnalysisService
             }
             catch (HttpRequestException exception) when (IsTemporaryProviderFailure(exception) && attempt < GeminiRetryPolicy.MaxAttempts)
             {
-                logger.LogInformation("Gemini retornou HTTP {StatusCode}; aguardando {RetryDelaySeconds}s para tentativa {Attempt}/{MaxAttempts}; model={Model}", (int?)exception.StatusCode, GeminiRetryPolicy.Delay.TotalSeconds, attempt + 1, GeminiRetryPolicy.MaxAttempts, model);
+                logger.LogInformation(DocumentLogEvents.AutomaticRecovery, "Gemini retornou HTTP {StatusCode}; aguardando {RetryDelaySeconds}s para tentativa {Attempt}/{MaxAttempts}; model={Model}", (int?)exception.StatusCode, GeminiRetryPolicy.Delay.TotalSeconds, attempt + 1, GeminiRetryPolicy.MaxAttempts, model);
                 await Task.Delay(GeminiRetryPolicy.Delay, timeProvider, cancellationToken);
             }
         }
