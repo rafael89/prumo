@@ -12,6 +12,7 @@ type DocumentItem = { id: string; ticker: string; assetName: string; documentTyp
 type DocumentsResponse = { items: DocumentItem[]; page: number; totalItems: number; totalPages: number }
 type DocumentYear = { year: number; count: number }
 type YearSelection = number | 'all'
+const visibleYearLimit = 3
 const currentYearFormat = new Intl.DateTimeFormat('pt-BR', { year: 'numeric', timeZone: 'America/Sao_Paulo' })
 const countFormat = new Intl.NumberFormat('pt-BR')
 const publicationFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
@@ -49,19 +50,33 @@ function DocumentYears({ years, currentYear, selected, onChange }: {
   const counts = new Map(years?.map(item => [item.year, item.count]))
   if (!counts.has(currentYear)) counts.set(currentYear, 0)
   if (selected !== 'all' && !counts.has(selected)) counts.set(selected, 0)
-  const choices: YearSelection[] = [...counts.keys()].sort((a, b) => b - a)
-  choices.push('all')
+  const sortedYears = [...counts.keys()].sort((a, b) => b - a)
+  const recentYears = sortedYears.slice(0, visibleYearLimit)
+  const olderYears = sortedYears.slice(visibleYearLimit)
+  const olderSelection = selected !== 'all' && olderYears.includes(selected) ? selected : ''
+  const activeColors = 'border-sky-500/60 bg-sky-50 text-sky-900'
+  const inactiveColors = 'border-slate-200 text-slate-700 hover:bg-slate-100'
+
+  function yearButton(year: YearSelection) {
+    const active = year === selected
+    const total = year === 'all' || !years ? null : countFormat.format(counts.get(year) ?? 0)
+    return <button key={year} type="button" aria-pressed={active} onClick={() => onChange(year)}
+      aria-label={total === null ? undefined : `${year}, ${total} ${total === '1' ? 'documento' : 'documentos'}`}
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-semibold transition ${active ? activeColors : inactiveColors}`}>
+      {year === 'all' ? 'Todos os anos' : year}
+      {total !== null && <span className={`rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums ${active ? 'bg-sky-500/15' : 'bg-slate-100 text-slate-600'}`}>{total}</span>}
+    </button>
+  }
+
   return <div role="group" aria-label="Ano de publicação" className="mt-4 flex flex-wrap gap-2">
-    {choices.map(year => {
-      const active = year === selected
-      const total = year === 'all' || !years ? null : countFormat.format(counts.get(year) ?? 0)
-      return <button key={year} type="button" aria-pressed={active} onClick={() => onChange(year)}
-        aria-label={total === null ? undefined : `${year}, ${total} ${total === '1' ? 'documento' : 'documentos'}`}
-        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-semibold transition ${active ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-slate-200 text-slate-600 hover:bg-slate-100'}`}>
-        {year === 'all' ? 'Todos os anos' : year}
-        {total !== null && <span className={`rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums ${active ? 'bg-amber-100' : 'bg-slate-100'}`}>{total}</span>}
-      </button>
-    })}
+    {recentYears.map(yearButton)}
+    {olderYears.length > 0 && <select aria-label="Anos anteriores" value={olderSelection}
+      onChange={event => onChange(Number(event.target.value))}
+      className={`cursor-pointer rounded-full border px-3 py-1.5 text-sm transition ${olderSelection ? activeColors : `bg-white ${inactiveColors}`}`}>
+      <option value="" disabled>Anos anteriores</option>
+      {olderYears.map(year => <option key={year} value={year}>{year} ({countFormat.format(counts.get(year) ?? 0)})</option>)}
+    </select>}
+    {yearButton('all')}
   </div>
 }
 
