@@ -17,10 +17,11 @@ Dar contexto às decisões sobre a carteira sem exigir o acompanhamento manual d
 
 ## Funcionalidades
 
-- Importação do Relatório Consolidado Mensal da B3 em XLSX, com prévia antes da confirmação.
+- Importação do Relatório Consolidado Mensal da B3 em XLSX, com prévia das alterações e avisos antes da confirmação.
 - Cadastro e acompanhamento de carteiras, posições e alocações-alvo.
+- Previsão mensal de rendimentos de FIIs, dividendos e juros sobre capital próprio (JCP), com datas e valores por ativo.
 - Descoberta e análise de documentos da CVM/FNet, com avaliação do impacto na sua carteira.
-- Radar de eventos relevantes, organizado por prioridade.
+- Radar de eventos por prioridade e agrupamento de comunicados sobre a mesma incorporação de FIIs.
 - Orientação de aportes com cenários de alocação e registro das compras realizadas.
 - Histórico de posições, eventos e análises.
 - Tema claro e escuro e modo de privacidade para ocultar valores.
@@ -28,9 +29,52 @@ Dar contexto às decisões sobre a carteira sem exigir o acompanhamento manual d
 
 ## Imagens
 
-Telas do Prumo com dados fictícios.
+Na **Visão geral**, compare a alocação atual com as metas e confira os pagamentos previstos para o mês. As telas usam dados fictícios.
 
-<a href="docs/screenshots/dashboard-dark.png"><img src="docs/screenshots/dashboard-dark.png" alt="Visão geral no tema escuro" width="600"></a>  <a href="docs/screenshots/carteira-dark.png"><img src="docs/screenshots/carteira-dark.png" alt="Carteira no tema escuro" width="600"></a>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img src="docs/screenshots/dashboard.png" alt="Visão geral com alocação por classe, rendimentos do mês, alertas do Radar e notícias agrupadas">
+</picture>
+
+<details>
+<summary><strong>Carteira e prévia da importação da B3</strong></summary>
+
+A prévia da B3 mostra quantos ativos serão adicionados e quantas posições serão atualizadas. Confira os avisos antes de confirmar a importação.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/carteira-dark.png">
+  <img src="docs/screenshots/carteira.png" alt="Carteira com dez posições, metas por classe e prévia da B3 com um aviso sobre o Tesouro Direto">
+</picture>
+</details>
+
+<details>
+<summary><strong>Radar e análise de documentos</strong></summary>
+
+Neste exemplo, o Radar mostra no mesmo cartão as datas da incorporação de um FII e do crédito das novas cotas.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/radar-dark.png">
+  <img src="docs/screenshots/radar.png" alt="Radar com filtros por prioridade e ativo, um alerta de incorporação e outro de aumento de vacância">
+</picture>
+
+Abra o cartão para consultar o documento original e ver a análise da IA, o impacto na carteira e os ativos afetados.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/analise-dark.png">
+  <img src="docs/screenshots/analise.png" alt="Análise do fato relevante sobre a incorporação do TERR11 pelo BRUM11, com impacto e ação sugerida">
+</picture>
+</details>
+
+<details>
+<summary><strong>Notícias e rendimentos no celular</strong></summary>
+
+No celular, o Radar e as notícias aparecem primeiro. Em **Rendimentos**, expanda a lista para ver todos os pagamentos do mês. Dividendos e JCP aparecem em linhas separadas, mesmo quando têm a mesma data de pagamento.
+
+<p align="center">
+  <img src="docs/screenshots/noticias-mobile-dark.png" alt="Radar e notícias no tema escuro, com dois comunicados de incorporação agrupados" width="45%">
+  <img src="docs/screenshots/rendimentos-mobile.png" alt="Rendimentos no tema claro, com dividendos brutos e JCP líquido estimado em linhas separadas" width="45%">
+</p>
+</details>
 
 ## Instalação rápida
 
