@@ -13,20 +13,47 @@ try {
   await server.close()
 }
 
-function renderDocument(retryAt) {
+function renderDocument(retryAt, publishedAt = '2026-12-15T19:00:00Z') {
   const client = new QueryClient()
   const item = {
     id: 'doc', ticker: 'TEST11', sourceName: 'CVM/FNET', sourceUrl: 'https://example.test',
-    publishedAt: '2026-12-15T19:00:00Z', documentType: 1, lastError: 'HTTP 502',
+    publishedAt, documentType: 1, lastError: 'HTTP 502',
     processingStatus: retryAt ? 0 : 5, jobStatus: retryAt ? 'Queued' : 'Failed', retryAt,
   }
-  client.setQueryData(['documents', 'portfolio', 1, '', '', ''], { items: [item], totalItems: 1, totalPages: 1 })
-  client.setQueryData(['document-processing-status', 'portfolio'], {
+  const year = new Date(publishedAt).getUTCFullYear()
+  client.setQueryData(['document', item.id], item)
+  client.setQueryData(['document-years', 'portfolio'], [{ year: 2027, count: 1 }, { year: 2026, count: 1937 }])
+  client.setQueryData(['documents', 'portfolio', year, 1, '', '', ''], { items: [item], totalItems: year === 2026 ? 1937 : 1, totalPages: 1 })
+  client.setQueryData(['document-processing-status', 'portfolio', year], {
     activeCount: retryAt ? 1 : 0, failedCount: retryAt ? 0 : 1, nextJobAt: retryAt,
   })
   return renderToStaticMarkup(createElement(QueryClientProvider, { client },
     createElement(DocumentsSection, { portfolioId: 'portfolio', selectedDocumentId: 'doc' })))
 }
+
+test('the new year starts empty and keeps the previous year available', () => {
+  const current = Number(new Intl.DateTimeFormat('pt-BR', { year: 'numeric', timeZone: 'America/Sao_Paulo' }).format(new Date()))
+  const client = new QueryClient()
+  client.setQueryData(['document-years', 'portfolio'], [{ year: current - 1, count: 1937 }])
+  client.setQueryData(['documents', 'portfolio', current, 1, '', '', ''], { items: [], totalItems: 0, totalPages: 0 })
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+    createElement(DocumentsSection, { portfolioId: 'portfolio', selectedDocumentId: null })))
+  assert.ok(html.includes(`aria-pressed="true" aria-label="${current}, 0 documentos"`))
+  assert.ok(html.includes(`aria-label="${current - 1}, 1.937 documentos"`))
+  assert.ok(html.includes(`Nenhum documento encontrado em ${current}.`))
+})
+
+test('a direct link opens the publication year and shows separate annual totals', () => {
+  const html = renderDocument(null, '2026-12-31T23:59:59Z')
+  assert.match(html, /aria-pressed="true"[^>]*>2026<span[^>]*>1\.937</)
+  assert.match(html, /1\.937 encontrados/)
+  assert.match(html, /Todos os anos/)
+  assert.ok(html.indexOf('>2027<') < html.indexOf('>2026<'))
+  const january = renderDocument(null, '2027-01-01T00:00:00Z')
+  assert.match(january, /aria-pressed="true"[^>]*>2027<span[^>]*>1</)
+  assert.match(january, /1 encontrado</)
+  assert.match(january, /1 de jan\. de 2027/)
+})
 
 test('a scheduled retry shows its time and keeps manual reprocessing hidden', () => {
   const html = renderDocument('2026-12-15T21:00:00Z')

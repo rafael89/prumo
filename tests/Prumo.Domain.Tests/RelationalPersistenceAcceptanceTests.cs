@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using Prumo.Api.Controllers;
+using Prumo.Api.Models;
 using Prumo.Domain.Entities;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Persistence;
@@ -11,6 +12,82 @@ namespace Prumo.Domain.Tests;
 
 public sealed class RelationalPersistenceAcceptanceTests
 {
+    [RelationalFact]
+    public async Task Document_years_scope_totals_pages_filters_and_reprocessing_by_publication_date()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admin = new NpgsqlConnectionStringBuilder("Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=dev123");
+        var database = $"prumo_document_years_{Guid.NewGuid():N}";
+        await using var connection = new NpgsqlConnection(admin.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", connection))
+            await create.ExecuteNonQueryAsync(ct);
+        try
+        {
+            admin.Database = database;
+            await using var db = CreateDb(admin.ConnectionString);
+            await db.Database.MigrateAsync(ct);
+            var portfolio = new Portfolio("Anos");
+            var asset = new Asset("TEST11", "Teste", AssetType.Fii, null);
+            var other = new Asset("OUTR3", "Fora da carteira", AssetType.Stock, null);
+            portfolio.Positions.Add(new(portfolio.Id, asset.Id, 1, 100, 100));
+            db.AddRange(asset, other, portfolio);
+            var january = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            Document Seed(Asset owner, DateTimeOffset publishedAt, bool failed = false)
+            {
+                var doc = new Document(owner.Id, DocumentType.Communication, publishedAt, "CVM", null,
+                    "https://example.test/document", Guid.NewGuid().ToString());
+                db.Add(doc);
+                if (failed)
+                {
+                    doc.MarkError();
+                    var job = new ProcessingJob(doc.Id, ProcessingJobType.DownloadDocument, january);
+                    job.Start(january);
+                    job.MarkFailedPermanently(january, "HTTP 502");
+                    db.Add(job);
+                }
+                return doc;
+            }
+            Seed(other, january.AddYears(-2));
+            for (var i = 1; i <= 10; i++) Seed(asset, january.AddDays(-i));
+            var december = Seed(asset, january.AddSeconds(-1), failed: true);
+            var newYear = Seed(asset, january, failed: true);
+            await db.SaveChangesAsync(ct);
+            db.ChangeTracker.Clear();
+            var api = new DocumentsController(db);
+            var years = Assert.IsType<List<DocumentYearResponse>>(Assert.IsType<OkObjectResult>(
+                (await api.GetDocumentYears(portfolio.Id, ct)).Result).Value);
+            Assert.Equal(new[] { new DocumentYearResponse(2027, 1), new DocumentYearResponse(2026, 11) }, years);
+
+            async Task<PaginatedResponse<DocumentResponse>> Page(int? year, int page = 1, DocumentProcessingStatus? status = null) =>
+                Assert.IsType<PaginatedResponse<DocumentResponse>>(Assert.IsType<OkObjectResult>(
+                    (await api.GetPortfolioDocuments(portfolio.Id, page, asset: "test", status: status,
+                        type: DocumentType.Communication, cancellationToken: ct, year: year)).Result).Value);
+            Assert.Equal(12, (await Page(null)).TotalItems);
+            var first = await Page(2026);
+            Assert.Equal(11, first.TotalItems);
+            Assert.Equal(2, first.TotalPages);
+            Assert.Equal(december.Id, first.Items[0].Id);
+            Assert.Single((await Page(2026, page: 2)).Items);
+            Assert.Single((await Page(2026, status: DocumentProcessingStatus.Error)).Items);
+            Assert.Equal(newYear.Id, Assert.Single((await Page(2027)).Items).Id);
+            Assert.Empty((await Page(2028)).Items);
+            Assert.IsType<BadRequestObjectResult>((await api.GetPortfolioDocuments(portfolio.Id, year: 0, cancellationToken: ct)).Result);
+
+            async Task<ProcessingStatusResponse> Status(int year) => Assert.IsType<ProcessingStatusResponse>(
+                Assert.IsType<OkObjectResult>((await api.GetDocumentProcessingStatus(portfolio.Id, ct, year)).Result).Value);
+            Assert.Equal(1, (await Status(2026)).FailedCount);
+            await api.ReprocessFailedDocuments(portfolio.Id, new("502", 2027), ct);
+            Assert.Equal(1, (await Status(2027)).ActiveCount);
+            Assert.Equal(1, (await Status(2026)).FailedCount);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", connection);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     [RelationalFact]
     public async Task PostgreSql_clean_migrations_and_external_snapshot_round_trip()
     {

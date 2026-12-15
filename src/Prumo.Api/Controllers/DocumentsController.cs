@@ -30,9 +30,35 @@ public sealed class DocumentsController : ControllerBase
             Microsoft.Extensions.Logging.Abstractions.NullLogger<PortfolioAssessmentCurrentService>.Instance);
     }
 
-    [HttpGet("portfolios/{portfolioId:guid}/documents")]
-    public async Task<ActionResult<PaginatedResponse<DocumentResponse>>> GetPortfolioDocuments(Guid portfolioId, [FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string? asset = null, [FromQuery] DocumentProcessingStatus? status = null, [FromQuery] DocumentType? type = null, CancellationToken cancellationToken = default)
+    private IQueryable<Document> PortfolioDocuments(Guid portfolioId, bool activeOnly = false) =>
+        dbContext.Documents.Where(document => dbContext.PortfolioPositions.Any(position =>
+            position.PortfolioId == portfolioId && position.AssetId == document.AssetId && (!activeOnly || position.Quantity > 0)));
+
+    private static IQueryable<Document> PublishedIn(IQueryable<Document> documents, int? year)
     {
+        if (year is null) return documents;
+        // CVM dates (including date-only publications) are stored with their original calendar date in UTC.
+        var start = new DateTimeOffset(year.Value, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var end = start.AddYears(1);
+        return documents.Where(document => document.PublishedAt >= start && document.PublishedAt < end);
+    }
+
+    [HttpGet("portfolios/{portfolioId:guid}/documents/years")]
+    public async Task<ActionResult<IReadOnlyList<DocumentYearResponse>>> GetDocumentYears(Guid portfolioId, CancellationToken cancellationToken)
+    {
+        if (!await dbContext.Portfolios.AnyAsync(portfolio => portfolio.Id == portfolioId, cancellationToken)) return NotFound();
+        var years = await PortfolioDocuments(portfolioId)
+            .GroupBy(document => document.PublishedAt.UtcDateTime.Year)
+            .OrderByDescending(group => group.Key)
+            .Select(group => new DocumentYearResponse(group.Key, group.Count()))
+            .ToListAsync(cancellationToken);
+        return Ok(years);
+    }
+
+    [HttpGet("portfolios/{portfolioId:guid}/documents")]
+    public async Task<ActionResult<PaginatedResponse<DocumentResponse>>> GetPortfolioDocuments(Guid portfolioId, [FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string? asset = null, [FromQuery] DocumentProcessingStatus? status = null, [FromQuery] DocumentType? type = null, CancellationToken cancellationToken = default, [FromQuery] int? year = null)
+    {
+        if (year is < 1 or > 9998) return BadRequest("Ano de publicação inválido.");
         var portfolioExists = await dbContext.Portfolios.AnyAsync(portfolio => portfolio.Id == portfolioId, cancellationToken);
         if (!portfolioExists)
         {
@@ -41,9 +67,8 @@ public sealed class DocumentsController : ControllerBase
 
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 10, 100);
-        IQueryable<Domain.Entities.Document> query = dbContext.Documents
+        IQueryable<Document> query = PublishedIn(PortfolioDocuments(portfolioId), year)
             .AsNoTracking()
-            .Where(document => dbContext.PortfolioPositions.Any(position => position.PortfolioId == portfolioId && position.AssetId == document.AssetId))
             .Include(document => document.Asset);
         if (!string.IsNullOrWhiteSpace(asset))
         {
@@ -130,8 +155,10 @@ public sealed class DocumentsController : ControllerBase
     [HttpPost("portfolios/{portfolioId:guid}/documents/reprocess-failed")]
     public async Task<ActionResult<ReprocessFailedDocumentsResponse>> ReprocessFailedDocuments(Guid portfolioId, [FromBody] ReprocessFailedDocumentsRequest? request, CancellationToken cancellationToken)
     {
+        if (request?.Year is < 1 or > 9998) return BadRequest("Ano de publicação inválido.");
         if (!await dbContext.Portfolios.AnyAsync(portfolio => portfolio.Id == portfolioId, cancellationToken)) return NotFound();
         var errorFilter = request?.ErrorContains?.Trim();
+        var eligibleDocuments = PublishedIn(PortfolioDocuments(portfolioId, activeOnly: true), request?.Year);
         var jobs = await dbContext.ProcessingJobs
             .Include(job => job.Document)
             .Where(job => (job.JobType == ProcessingJobType.AnalyzeDocument || job.JobType == ProcessingJobType.DownloadDocument)
@@ -139,7 +166,7 @@ public sealed class DocumentsController : ControllerBase
                 && job.Document!.ProcessingStatus == DocumentProcessingStatus.Error
                 && !dbContext.ProcessingJobs.Any(active => active.DocumentId == job.DocumentId && active.JobType == job.JobType
                     && (active.Status == ProcessingJobStatus.Queued || active.Status == ProcessingJobStatus.Processing))
-                && dbContext.PortfolioPositions.Any(position => position.PortfolioId == portfolioId && position.AssetId == job.Document!.AssetId && position.Quantity > 0)
+                && eligibleDocuments.Any(document => document.Id == job.DocumentId)
                 && (string.IsNullOrEmpty(errorFilter) || (job.LastError != null && EF.Functions.ILike(job.LastError, $"%{errorFilter}%"))))
             .ToListAsync(cancellationToken);
 
@@ -171,12 +198,12 @@ public sealed class DocumentsController : ControllerBase
     }
 
     [HttpGet("portfolios/{portfolioId:guid}/document-processing-status")]
-    public async Task<ActionResult<ProcessingStatusResponse>> GetDocumentProcessingStatus(Guid portfolioId, CancellationToken cancellationToken)
+    public async Task<ActionResult<ProcessingStatusResponse>> GetDocumentProcessingStatus(Guid portfolioId, CancellationToken cancellationToken, [FromQuery] int? year = null)
     {
+        if (year is < 1 or > 9998) return BadRequest("Ano de publicação inválido.");
         if (!await dbContext.Portfolios.AnyAsync(portfolio => portfolio.Id == portfolioId, cancellationToken)) return NotFound();
 
-        var counts = await dbContext.Documents
-            .Where(document => dbContext.PortfolioPositions.Any(position => position.PortfolioId == portfolioId && position.AssetId == document.AssetId && position.Quantity > 0))
+        var counts = await PublishedIn(PortfolioDocuments(portfolioId, activeOnly: true), year)
             .Select(document => new
             {
                 document.ProcessingStatus,
@@ -375,7 +402,8 @@ public sealed record DocumentResponse(
     public bool IsDistributionNotice => FiiDistributionNoticeParser.IsNotice(SourceCategory, SourceType);
 }
 
-public sealed record ReprocessFailedDocumentsRequest(string? ErrorContains = null);
+public sealed record DocumentYearResponse(int Year, int Count);
+public sealed record ReprocessFailedDocumentsRequest(string? ErrorContains = null, int? Year = null);
 public sealed record ReprocessFailedDocumentsResponse(int RequeuedCount);
 
 public sealed record ProcessingStatusResponse(string Status, int ActiveCount, int FailedCount, string Message, DateTimeOffset? NextJobAt);

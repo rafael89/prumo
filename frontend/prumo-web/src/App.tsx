@@ -577,7 +577,7 @@ function App() {
           onConfirm={values => finishPurchaseConfirmation(true, values)}
         />}
         {route === '/radar' && activePortfolio && <div className="mx-auto grid w-full max-w-358 grid-cols-1 gap-8 px-6 pb-24 pt-3"><RadarSection portfolioId={activePortfolio.id} /></div>}
-        {(route === '/documents' || route.startsWith('/documents/')) && activePortfolio && <div className="mx-auto w-full max-w-358 px-6 pb-24 pt-3"><DocumentsSection key={activePortfolio.id} portfolioId={activePortfolio.id} selectedDocumentId={selectedDocumentId} setSelectedDocumentId={setSelectedDocumentId} /></div>}
+        {(route === '/documents' || route.startsWith('/documents/')) && activePortfolio && <div className="mx-auto w-full max-w-358 px-6 pb-24 pt-3"><DocumentsSection key={`${activePortfolio.id}-${location.key}`} portfolioId={activePortfolio.id} selectedDocumentId={selectedDocumentId} setSelectedDocumentId={setSelectedDocumentId} /></div>}
         <AppFooter />
         {showBackToTop && <button type="button" aria-label="Voltar ao topo" title="Voltar ao topo" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="fixed bottom-16 right-5 z-30 h-11 w-11 rounded-full bg-slate-900 text-sm font-semibold text-white shadow-lg transition hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:bottom-5"><FontAwesomeIcon icon={faArrowUp} /></button>}
         </Suspense>
