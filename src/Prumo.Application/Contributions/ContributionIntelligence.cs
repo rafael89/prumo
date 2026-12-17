@@ -69,6 +69,15 @@ public sealed record ContributionCandidate(
 {
     // Local BRL price for instruments traded in whole units. Null means amount-only guidance.
     public decimal? UnitPrice { get; init; }
+
+    internal decimal MinimumAllocation(decimal contribution)
+    {
+        var stock = AssetType == AssetType.Stock || (AssetType == AssetType.Other && AssetClass == AssetClass.BrazilianStock);
+        if (UnitPrice is > 0 and var price) return stock ? 2 * price : price;
+        // Without a quote, avoid using a stock to absorb rounding leftovers.
+        return stock ? decimal.Round(contribution * .01m, 2, MidpointRounding.ToPositiveInfinity) : .01m;
+    }
+
     public bool IsEstablishingPosition { get; init; }
     public CandidateIntelligence? CandidateIntelligence { get; init; }
     public string? ExternalName { get; init; }
@@ -299,6 +308,8 @@ public static class AllocationProposalValidator
             throw new InvalidOperationException("A IA retornou um valor de alocação inválido.");
         if (proposal.Allocations.Any(x => byKey[x.CandidateKey].UnitPrice is > 0 and var price && x.Amount % price != 0))
             throw new InvalidOperationException("A IA deve usar quantidades inteiras quando o preço unitário estiver disponível.");
+        if (proposal.Allocations.Any(x => x.Amount < byKey[x.CandidateKey].MinimumAllocation(contributionAmount)))
+            throw new InvalidOperationException("A alocação em ações deve cobrir duas unidades ou, sem cotação, pelo menos 1% do aporte.");
         if (proposal.Allocations.GroupBy(x => x.CandidateKey).Any(x => x.Count() > 1))
             throw new InvalidOperationException("A IA retornou o mesmo candidato mais de uma vez.");
         if (decimal.Round(proposal.Allocations.Sum(x => x.Amount), 2) > decimal.Round(contributionAmount, 2))

@@ -307,7 +307,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
     {
         ContributionQualityException quality => ($"A composição da IA foi descartada. {quality.Check.Explanation}", "ai-inferior-allocation"),
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => ("A cota da IA foi excedida; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-quota-exceeded"),
-        TimeoutException or TaskCanceledException => ("A IA não respondeu dentro do prazo; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-timeout"),
+        TimeoutException or OperationCanceledException => ("A IA não respondeu dentro do prazo; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-timeout"),
         InvalidOperationException { Message: not null } ex when ex.Message.StartsWith("A IA", StringComparison.Ordinal) => ("A IA respondeu em formato incompatível com as regras do Prumo; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-invalid-allocation"),
         _ => ("A IA não respondeu corretamente; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-unavailable")
     };
@@ -397,6 +397,17 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                throw;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
+            {
+                metrics.RecordAiOutcome("fallback");
+                throw new TimeoutException("A IA excedeu o prazo para gerar a proposta de aporte.", exception);
+            }
+            catch (HttpRequestException)
+            {
+                // The provider already exhausted its HTTP retries and available models.
+                metrics.RecordAiOutcome("fallback");
                 throw;
             }
             catch (Exception exception)

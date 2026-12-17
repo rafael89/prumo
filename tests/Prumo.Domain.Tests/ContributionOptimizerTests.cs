@@ -16,6 +16,27 @@ public sealed class ContributionOptimizerTests
         => new(CandidateIdentity.Known(Guid.NewGuid()), ticker, assetClass, value, value / 100m,
             value / 100m, target, budget, false, [], HasPosition: value > 0);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Stock_cannot_absorb_a_single_share_or_an_unpriced_remainder(bool priced)
+    {
+        var bank = Candidate("ITUB4", AssetClass.BrazilianStock, 20000, 100, 4500)
+            with { AssetType = AssetType.Stock, UnitPrice = priced ? 24.19m : null };
+        var oil = Candidate("PETR4", AssetClass.BrazilianStock, 1000, 100, 4500)
+            with { AssetType = AssetType.Stock, UnitPrice = 41.83m };
+        var decision = new PortfolioDecisionService().DecideDeterministically(4500, [bank, oil]);
+        var allocation = Assert.Single(decision.RecommendedScenario!.Allocations);
+        Assert.Equal(oil.CandidateKey, allocation.Key);
+        Assert.Equal(4475.81m, allocation.Amount);
+        Assert.Throws<InvalidOperationException>(() => AllocationProposalValidator.Validate(
+            Proposal(new(bank.CandidateKey, 24.19m), new(oil.CandidateKey, 4475.81m)), 4500, [bank, oil]));
+        Assert.Single(AllocationProposalValidator.Validate(
+            Proposal(new AllocationProposalAllocation(bank.CandidateKey, 48.38m)), 4500, [bank, oil]));
+        if (priced)
+            Assert.Null(new PortfolioDecisionService().DecideDeterministically(48, [bank]).RecommendedScenario);
+    }
+
     private static ContributionCandidate[] Balanced() =>
         [Candidate("AAA3", AssetClass.BrazilianStock, 5000, 50), Candidate("BBB11", AssetClass.Fii, 5000, 50)];
 
@@ -231,11 +252,13 @@ public sealed class ContributionOptimizerTests
     }
 
     [Fact]
-    public void Small_contribution_can_still_buy_a_whole_unit_even_when_each_ideal_share_is_too_small()
+    public void Small_contribution_can_still_buy_a_single_fii_unit_when_two_shares_do_not_fit()
     {
         var candidates = Balanced().Select(c => c with { UnitPrice = 60 }).ToArray();
         var plan = new PortfolioDecisionService().DecideDeterministically(100, candidates);
-        Assert.Equal(60m, Assert.Single(plan.RecommendedScenario!.Allocations).Amount);
+        var allocation = Assert.Single(plan.RecommendedScenario!.Allocations);
+        Assert.Equal(candidates[1].CandidateKey, allocation.Key);
+        Assert.Equal(60m, allocation.Amount);
     }
 
     [Fact]

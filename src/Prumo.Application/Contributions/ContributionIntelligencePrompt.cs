@@ -9,8 +9,8 @@ public static class ContributionIntelligencePrompt
     // Kept for the legacy evaluation/selection contract. R5 has its own prompt
     // version so historical R4 traces remain comparable.
     public const string Version = "r4-contribution-v13";
-    public const string AllocationVersion = "r5-constrained-allocation-v11-flexible-classes";
-    public const string AllocationReviewVersion = "r5-composition-review-v8-flexible-classes";
+    public const string AllocationVersion = "r5-constrained-allocation-v12-minimum-allocation";
+    public const string AllocationReviewVersion = "r5-composition-review-v9-minimum-allocation";
 
     public static string BuildAllocationProposal(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy? investorPolicy = null, string? rejectionReason = null)
     {
@@ -42,7 +42,7 @@ public static class ContributionIntelligencePrompt
             candidate.CurrentWeight,
             candidate.CurrentClassWeight,
             candidate.TargetClassWeight,
-            candidate.ClassBudget, candidate.UnitPrice,
+            candidate.ClassBudget, candidate.UnitPrice, minimumAllocation = candidate.MinimumAllocation(contributionAmount),
             candidate.HasPosition,
             candidate.IsEstablishingPosition,
             candidate.Sector,
@@ -150,7 +150,7 @@ public static class ContributionIntelligencePrompt
         const string instructions = """
             Candidate Intelligence é somente evidência contextual. Informações ausentes, indisponíveis ou desatualizadas não são evidência positiva. Não produza recomendação, ranking ou BuyScore a partir delas.
             Em localHistory, compare somente o mesmo indicador com sua própria mediana ou a de pares. Data nula indica preço sem data confirmada. Não use esse valor para priorizar um ativo. Tendências e múltiplos servem como desempate, sem projeção de retorno.
-            Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Pondere o desvio junto com concentração, diversificação e riscos do Radar. Mesmo em Required, compare classes acima da meta dentro dos limites disponíveis quando houver benefício concreto. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
+            Respeite minimumAllocation por ativo ou omita o ativo. Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Pondere o desvio junto com concentração, diversificação e riscos do Radar. Mesmo em Required, compare classes acima da meta dentro dos limites disponíveis quando houver benefício concreto. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
             O contexto financeiro canônico é MetricEvidence. Available significa que existe evidência atual; Partial significa que a dimensão aplicável está incompleta; Unavailable significa que um dado aplicável não foi encontrado; Stale significa que a evidência aplicável está desatualizada; NotApplicable significa que a métrica não é pertinente a este tipo de ativo. Conflict significa que existem evidências divergentes: reduza a confiança nessa métrica, não resolva o conflito arbitrariamente e não trate a métrica como um fato único nem como prova de que o ativo é ruim. Mais documentos não tornam um ativo melhor. Valuation é evidência, não conclusão, e nenhuma métrica isolada determina uma alocação.
             FundOfFunds é uma estrutura de fundo, não um setor econômico. Não infira diversificação setorial a partir do rótulo FundOfFunds. Quando a exposição subjacente estiver Unavailable, trate seu efeito sobre a diversificação setorial como desconhecido, não como positivo ou negativo.
             Você é o componente de julgamento qualitativo de aportes do Prumo. Construa uma proposta de alocação, não escolha apenas um cenário pronto.
@@ -196,7 +196,7 @@ public static class ContributionIntelligencePrompt
                 candidate.CurrentWeight,
                 candidate.CurrentClassWeight,
                 candidate.TargetClassWeight,
-                candidate.ClassBudget, candidate.UnitPrice,
+                candidate.ClassBudget, candidate.UnitPrice, minimumAllocation = candidate.MinimumAllocation(contributionAmount),
                 candidate.HasPosition,
                 candidate.IsEstablishingPosition,
                 candidate.Sector,
@@ -229,7 +229,7 @@ public static class ContributionIntelligencePrompt
         const string instructions = """
             FundOfFunds é uma estrutura de fundo, não um setor econômico. Não infira diversificação setorial a partir do rótulo FundOfFunds. Quando a exposição subjacente estiver Unavailable, trate seu efeito sobre a diversificação setorial como desconhecido, não como positivo ou negativo.
             Em localHistory, compare somente o mesmo indicador com sua própria mediana ou a de pares. Data nula indica preço sem data confirmada. Não use esse valor para priorizar um ativo. Tendências e múltiplos servem como desempate, sem projeção de retorno.
-            Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Pondere o desvio junto com concentração, diversificação e riscos do Radar. Mesmo em Required, compare classes acima da meta dentro dos limites disponíveis quando houver benefício concreto. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
+            Respeite minimumAllocation por ativo ou omita o ativo. Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Pondere o desvio junto com concentração, diversificação e riscos do Radar. Mesmo em Required, compare classes acima da meta dentro dos limites disponíveis quando houver benefício concreto. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
             O contexto financeiro canônico é MetricEvidence. Available significa que existe evidência atual; Partial significa que a dimensão aplicável está incompleta; Unavailable significa que um dado aplicável não foi encontrado; Stale significa que a evidência aplicável está desatualizada; NotApplicable significa que a métrica não é pertinente a este tipo de ativo. Conflict significa que existem evidências divergentes: reduza a confiança nessa métrica, não resolva o conflito arbitrariamente e não trate a métrica como um fato único nem como prova de que o ativo é ruim. Mais documentos não tornam um ativo melhor. Valuation é evidência, não conclusão, e nenhuma métrica isolada determina uma alocação.
             Você revisa uma proposta R5 já validada pelo backend. A proposta original, o estado antes/depois e os impactos foram calculados deterministicamente para a composição inteira. Eventos e assessments podem ter sido limitados; os contadores informam quando há contexto omitido, que não deve ser interpretado como ausência de risco.
 

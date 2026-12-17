@@ -51,6 +51,7 @@ internal static class ContributionOptimizer
         var classes = candidates.GroupBy(x => x.AssetClass).OrderBy(x => x.Key)
             .Select(g => new
             {
+                // Retain the class share until Search can transfer budgets below the purchase minimum.
                 Eligible = g.Where(x => !x.HasBlock && x.ClassBudget > 0 && (x.UnitPrice ?? .01m) <= Math.Min(amount, x.ClassBudget)).ToArray(),
                 Share = amount * g.First().TargetClassWeight / 100,
                 Desired = (total + amount) * g.First().TargetClassWeight / 100 - g.Sum(x => x.CurrentValue),
@@ -88,7 +89,7 @@ internal static class ContributionOptimizer
             var spare = 0m;
             for (var i = 0; i < classes.Length; i++)
             {
-                var cheapest = classes[i].Eligible.Min(x => x.UnitPrice ?? .01m);
+                var cheapest = classes[i].Eligible.Min(x => x.MinimumAllocation(amount));
                 if (budgets[i] >= cheapest) continue;
                 spare += budgets[i];
                 budgets[i] = 0;
@@ -97,7 +98,7 @@ internal static class ContributionOptimizer
             {
                 if (spare == 0) break;
                 var extra = Math.Min(spare, ceilings[i] - budgets[i]);
-                if (budgets[i] + extra < classes[i].Eligible.Min(x => x.UnitPrice ?? .01m)) continue;
+                if (budgets[i] + extra < classes[i].Eligible.Min(x => x.MinimumAllocation(amount))) continue;
                 budgets[i] += extra;
                 spare -= extra;
             }
@@ -107,7 +108,7 @@ internal static class ContributionOptimizer
             {
                 var budget = budgets[i];
                 if (budget <= 0) continue;
-                var shortlist = classes[i].Eligible.Where(x => (x.UnitPrice ?? .01m) <= budget)
+                var shortlist = classes[i].Eligible.Where(x => x.MinimumAllocation(amount) <= budget)
                     .OrderBy(RadarRisk).ThenByDescending(x => x.DecisionScore + (x.CandidateIntelligence?.History?.Adjustment ?? 0))
                     .ThenByDescending(x => policy.PreferExistingPositionsWhenEquivalent && x.HasPosition)
                     .ThenBy(x => x.CurrentValue).ThenBy(x => x.Ticker, StringComparer.Ordinal)
@@ -115,6 +116,7 @@ internal static class ContributionOptimizer
                 if (shortlist.Length == 0) continue;
                 intended += budget;
                 var baskets = Baskets(shortlist, budget, total, amount)
+                    .Where(items => items.All(item => item.Amount >= byKey[item.Key].MinimumAllocation(amount)))
                     .DistinctBy(items => string.Join("|", items.Select(a => $"{a.Key.Value}={a.Amount:F2}"))).ToArray();
                 var expanded = new List<Plan>();
                 foreach (var prior in beam)

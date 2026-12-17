@@ -14,20 +14,23 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
     private readonly AiProviderOptions settings;
     private readonly IAiRequestRateLimiter limiter;
     private readonly TimeProvider timeProvider;
+    private readonly string[] models;
 
     public GeminiContributionIntelligenceProvider(HttpClient http, IOptions<AiProviderOptions> options, IAiRequestRateLimiter limiter, TimeProvider? timeProvider = null)
     {
         this.http = http;
         settings = options.Value;
+        models = new[] { settings.ContributionModel, settings.Model, settings.FallbackModel }
+            .Where(model => !string.IsNullOrWhiteSpace(model))
+            .Select(model => model.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         this.limiter = limiter;
         this.timeProvider = timeProvider ?? TimeProvider.System;
-        http.Timeout = TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds));
+        http.Timeout = TimeSpan.FromMinutes(3);
     }
 
-    private string ContributionModel => string.IsNullOrWhiteSpace(settings.ContributionModel)
-        ? settings.Model
-        : settings.ContributionModel.Trim();
-    private string ContributionFallbackModel => settings.FallbackModel;
+    private string ContributionModel => models.FirstOrDefault() ?? string.Empty;
 
     private object CreateReasoningGenerationConfig(object schema) => new
     {
@@ -40,31 +43,27 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
         => new(engineVersion, policyVersion, promptVersion, "Gemini", model, DateTimeOffset.UtcNow)
         {
             ConfiguredModel = ContributionModel,
-            FallbackModel = ContributionFallbackModel,
+            FallbackModel = model == ContributionModel ? models.ElementAtOrDefault(1) : model,
             UsedFallback = !string.Equals(model, ContributionModel, StringComparison.OrdinalIgnoreCase)
         };
 
     public async Task<ContributionIntelligenceResult> EvaluateAsync(Guid portfolioId, decimal amount, IReadOnlyList<ContributionCandidate> candidates, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(ContributionModel)) throw new InvalidOperationException("Gemini não configurado para Contribution Intelligence.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
         var prompt = ContributionIntelligencePrompt.Build(portfolioId, amount, candidates);
         var estimatedTokens = AiRequestRateLimiter.EstimateTokens(prompt) + 2000;
         var request = new { contents = new[] { new { parts = new[] { new { text = prompt } } } }, generationConfig = new { responseMimeType = "application/json", responseJsonSchema = Schema } };
-        var response = await SendAsync(ContributionModel, request, estimatedTokens, timeout.Token);
+        var response = await SendAsync(request, estimatedTokens, ct);
         return Parse(response.Raw, response.Model);
     }
 
     public async Task<ContributionScenarioSelection> SelectScenarioAsync(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionScenarioOption> scenarios, IReadOnlyList<ContributionCandidate> candidates, InvestorPolicy? investorPolicy = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(ContributionModel)) throw new InvalidOperationException("Gemini não configurado para Contribution Intelligence.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
         var prompt = ContributionIntelligencePrompt.BuildScenarioSelection(portfolioId, contributionAmount, scenarios, candidates, investorPolicy ?? InvestorPolicy.Current);
         var estimatedTokens = AiRequestRateLimiter.EstimateTokens(prompt) + 2000;
         var request = new { contents = new[] { new { parts = new[] { new { text = prompt } } } }, generationConfig = new { responseMimeType = "application/json", responseJsonSchema = ScenarioSchema } };
-        var response = await SendAsync(ContributionModel, request, estimatedTokens, timeout.Token);
+        var response = await SendAsync(request, estimatedTokens, ct);
         var raw = response.Raw;
         using var document = JsonDocument.Parse(raw);
         var text = document.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
@@ -77,11 +76,9 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
     public async Task<AllocationProposal> ProposeAllocationAsync(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy? investorPolicy = null, string? rejectionReason = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(ContributionModel)) throw new InvalidOperationException("Gemini não configurado para Contribution Intelligence.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
         var prompt = ContributionIntelligencePrompt.BuildAllocationProposal(portfolioId, contributionAmount, candidates, deterministicReferences, investorPolicy ?? InvestorPolicy.Current, rejectionReason);
         var request = new { contents = new[] { new { parts = new[] { new { text = prompt } } } }, generationConfig = CreateReasoningGenerationConfig(AllocationProposalSchema) };
-        var response = await SendAsync(ContributionModel, request, AiRequestRateLimiter.EstimateTokens(prompt) + 2000, timeout.Token);
+        var response = await SendAsync(request, AiRequestRateLimiter.EstimateTokens(prompt) + 2000, ct);
         var raw = response.Raw;
         using var document = JsonDocument.Parse(raw);
         var text = document.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
@@ -97,11 +94,9 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
     public async Task<AllocationReview> ReviewAllocationAsync(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy investorPolicy, CompositionProjection projection, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(ContributionModel)) throw new InvalidOperationException("Gemini não configurado para Contribution Intelligence.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
         var prompt = ContributionIntelligencePrompt.BuildAllocationReview(portfolioId, contributionAmount, candidates, deterministicReferences, investorPolicy, projection);
         var request = new { contents = new[] { new { parts = new[] { new { text = prompt } } } }, generationConfig = CreateReasoningGenerationConfig(AllocationReviewSchema) };
-        var response = await SendAsync(ContributionModel, request, AiRequestRateLimiter.EstimateTokens(prompt) + 1500, timeout.Token);
+        var response = await SendAsync(request, AiRequestRateLimiter.EstimateTokens(prompt) + 1500, ct);
         var raw = response.Raw;
         using var document = JsonDocument.Parse(raw);
         var text = document.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
@@ -115,8 +110,32 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
             CreateMetadata("R5-ai-allocation-v2", "contribution-composition-review", ContributionIntelligencePrompt.AllocationReviewVersion, response.Model));
     }
 
-    private async Task<GeminiResponse> SendAsync(string model, object body, int estimatedTokens, CancellationToken ct)
+    private async Task<GeminiResponse> SendAsync(object body, int estimatedTokens, CancellationToken ct)
     {
+        for (var i = 0; i < models.Length - 1; i++)
+        {
+            try
+            {
+                return await SendModelAsync(models[i], body, estimatedTokens, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && IsTransient(ex))
+            {
+                // The next model has its own deadline and retry budget.
+            }
+        }
+        return await SendModelAsync(models[^1], body, estimatedTokens, ct);
+    }
+
+    private static bool IsTransient(Exception ex)
+        => ex is OperationCanceledException
+            || ex is HttpRequestException { StatusCode: { } status } && GeminiRetryPolicy.IsTransient(status);
+
+    private async Task<GeminiResponse> SendModelAsync(string model, object body, int estimatedTokens, CancellationToken caller)
+    {
+        // Bound the queue, backoff and HTTP calls together, independently for each model.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(caller);
+        timeout.CancelAfter(http.Timeout);
+        var ct = timeout.Token;
         HttpStatusCode lastStatus = HttpStatusCode.ServiceUnavailable;
         var lastRaw = string.Empty;
         for (var attempt = 1; attempt <= GeminiRetryPolicy.MaxAttempts; attempt++)
@@ -136,8 +155,6 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
             await Task.Delay(GeminiRetryPolicy.Delay, timeProvider, ct);
         }
 
-        if (GeminiRetryPolicy.IsTransient(lastStatus) && !string.IsNullOrWhiteSpace(ContributionFallbackModel) && !string.Equals(model, ContributionFallbackModel, StringComparison.OrdinalIgnoreCase))
-            return await SendAsync(ContributionFallbackModel, body, estimatedTokens, ct);
         if (lastStatus != HttpStatusCode.OK) throw new HttpRequestException($"Gemini HTTP {(int)lastStatus}: {TrimError(lastRaw)}", null, lastStatus);
         return new GeminiResponse(lastRaw, model);
     }
