@@ -9,4 +9,5 @@ public sealed record RadarEventDetails(
     string? AttentionBasis = null, string? AttentionReason = null, string? AttentionEvidence = null,
     string? ConsequenceEvidence = null, string? UrgencyEvidence = null,
     string? NoveltyCandidate = null, string Novelty = "Unknown", string? ContinuityKey = null,
-    Guid? PreviousEventId = null, string Materiality = "Unknown");
+    Guid? PreviousEventId = null, string Materiality = "Unknown",
+    DateOnly? TradingAlertThrough = null);

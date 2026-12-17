@@ -155,7 +155,8 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
         var deviations = health.AllocationDeviations.GroupBy(x => x.AssetClass).ToDictionary(x => x.Key, x => x.First());
         var assetsById = portfolio.Positions.Where(x => x.Asset is not null).Select(x => x.Asset!).Concat(catalogCandidates).DistinctBy(x => x.Id).ToDictionary(x => x.Id);
         var publicationDates = recentEvents.ToDictionary(x => x.Event.Id, x => x.PublishedAt);
-        var eventsByAsset = recentEvents.SelectMany(x => x.Event.AffectedAssets.Where(a => contextualAssetIds.Contains(a.Id)).Select(a => (a.Id, x.Event)))
+        var eventsByAsset = recentEvents.Where(x => !TradingAlertPolicy.IsExpired(x.Event.RadarDetails, now))
+            .SelectMany(x => x.Event.AffectedAssets.Where(a => contextualAssetIds.Contains(a.Id)).Select(a => (a.Id, x.Event)))
             .Concat(eventsByAssessment.Values.DistinctBy(e => e.Id).SelectMany(e => e.AffectedAssets.Where(a => ids.Contains(a.Id)).Select(a => (a.Id, Event: e))))
             .ToLookup(x => x.Id, x => x.Event);
         var inputsByAsset = inputs.ToLookup(x => x.AssetId);

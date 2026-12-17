@@ -75,10 +75,11 @@ public sealed class RadarController : ControllerBase
         // Serialize the ordered queries sequentially into the hash, preserving the canonical JSON.
         using var hash = SHA256.Create();
         await using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
-        await JsonSerializer.SerializeAsync(stream, new { states, positions, targets, Policy = PortfolioImpactAssessmentService.CurrentVersion }, cancellationToken: ct);
+        var marketDate = TradingAlertPolicy.MarketDate(DateTimeOffset.UtcNow);
+        await JsonSerializer.SerializeAsync(stream, new { states, positions, targets, marketDate, Policy = PortfolioImpactAssessmentService.CurrentVersion }, cancellationToken: ct);
         await stream.FlushFinalBlockAsync(ct);
         var version = Convert.ToHexString(hash.Hash!);
-        return Ok(new { version });
+        return Ok(new { version, marketDate });
     }
 
     [HttpPatch("{assessmentId:guid}/dismiss-notification")]
@@ -210,7 +211,7 @@ public sealed class RadarController : ControllerBase
             .SelectMany(a => a.InvestmentEvent!.Evidence.Select(e => new RadarEvidenceDto(e.DocumentId, e.DocumentAnalysisId, e.Reference)))
             .Distinct().ToList();
         var references = evidence.Select(e => new EvidenceReference("Document", e.DocumentId.ToString(), e.Reference, e.Reference, eventItem.OccurredAt)).ToList();
-        return new(x.Id, eventItem.Id, eventItem.DocumentAnalysisId, eventItem.AffectedAssets.Select(a => a.Ticker).ToList(), eventItem.EventType, eventItem.OccurredAt, x.AttentionPriority, x.ActionRequirement, x.CapitalDecisionImpact, x.Status, attention, eventItem.Summary, x.Summary, x.WhyItMatters, x.SuggestedBehavior, x.Confidence, x.GeneratedAt, evidence, FreshnessStatus.Fresh, Array.Empty<FreshnessReason>(), references, RadarEventPolicy.Importance(eventItem).ToString(), events, eventItem.DocumentAnalysis?.Document?.PublishedAt, eventItem.DocumentAnalysis?.Impact ?? "", eventItem.RadarDetails?.Novelty ?? "Unknown", eventItem.RadarDetails?.ImpactDirection ?? "Indeterminate", eventItem.RadarDetails?.Materiality ?? "Unknown");
+        return new(x.Id, eventItem.Id, eventItem.DocumentAnalysisId, eventItem.AffectedAssets.Select(a => a.Ticker).ToList(), eventItem.EventType, eventItem.OccurredAt, x.AttentionPriority, x.ActionRequirement, x.CapitalDecisionImpact, x.Status, attention, eventItem.Summary, x.Summary, x.WhyItMatters, x.SuggestedBehavior, x.Confidence, x.GeneratedAt, evidence, FreshnessStatus.Fresh, Array.Empty<FreshnessReason>(), references, RadarEventPolicy.Importance(eventItem).ToString(), events, eventItem.DocumentAnalysis?.Document?.PublishedAt, eventItem.DocumentAnalysis?.Impact ?? "", eventItem.RadarDetails?.Novelty ?? "Unknown", eventItem.RadarDetails?.ImpactDirection ?? "Indeterminate", eventItem.RadarDetails?.Materiality ?? "Unknown", eventItem.RadarDetails?.TradingAlertThrough);
     }
 }
 
@@ -220,7 +221,7 @@ public sealed record RadarRepairResponse(int QueuedCount);
 public sealed record RadarBulkUpdateResponse(int UpdatedCount);
 public sealed record RadarEvidenceDto(Guid DocumentId, Guid DocumentAnalysisId, string Reference);
 public sealed record RadarEventDto(Guid InvestmentEventId, InvestmentEventType EventType, DateTimeOffset? OccurredAt, string Summary);
-public sealed record RadarItemDto(Guid AssessmentId, Guid InvestmentEventId, Guid DocumentAnalysisId, IReadOnlyList<string> AffectedAssets, InvestmentEventType EventType, DateTimeOffset? OccurredAt, AttentionPriority AttentionPriority, ActionRequirement ActionRequirement, CapitalDecisionImpact CapitalDecisionImpact, AssessmentStatus Status, bool RequiresAttention, string EventSummary, string Summary, string WhyItMatters, string SuggestedBehavior, IntelligenceConfidence Confidence, DateTimeOffset GeneratedAt, IReadOnlyList<RadarEvidenceDto> Evidence, FreshnessStatus Freshness = FreshnessStatus.Fresh, IReadOnlyList<FreshnessReason>? FreshnessReasons = null, IReadOnlyList<EvidenceReference>? EvidenceReferences = null, string DocumentImportance = "Unknown", IReadOnlyList<RadarEventDto>? Events = null, DateTimeOffset? DocumentPublishedAt = null, string Impact = "", string Novelty = "Unknown", string ImpactDirection = "Indeterminate", string Materiality = "Unknown");
+public sealed record RadarItemDto(Guid AssessmentId, Guid InvestmentEventId, Guid DocumentAnalysisId, IReadOnlyList<string> AffectedAssets, InvestmentEventType EventType, DateTimeOffset? OccurredAt, AttentionPriority AttentionPriority, ActionRequirement ActionRequirement, CapitalDecisionImpact CapitalDecisionImpact, AssessmentStatus Status, bool RequiresAttention, string EventSummary, string Summary, string WhyItMatters, string SuggestedBehavior, IntelligenceConfidence Confidence, DateTimeOffset GeneratedAt, IReadOnlyList<RadarEvidenceDto> Evidence, FreshnessStatus Freshness = FreshnessStatus.Fresh, IReadOnlyList<FreshnessReason>? FreshnessReasons = null, IReadOnlyList<EvidenceReference>? EvidenceReferences = null, string DocumentImportance = "Unknown", IReadOnlyList<RadarEventDto>? Events = null, DateTimeOffset? DocumentPublishedAt = null, string Impact = "", string Novelty = "Unknown", string ImpactDirection = "Indeterminate", string Materiality = "Unknown", DateOnly? TradingAlertThrough = null);
 internal sealed record RadarGroup(PortfolioAssessment Representative, IReadOnlyList<RadarEventDto> Events)
 {
     public AttentionPriority AttentionPriority => Representative.AttentionPriority;

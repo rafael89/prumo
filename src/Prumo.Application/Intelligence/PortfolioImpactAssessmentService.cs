@@ -31,6 +31,12 @@ public sealed class PortfolioImpactAssessmentService : IPortfolioImpactAssessmen
         var hasExposure = context.RelevantPositions.Count > 0 && totalExposure > 0;
         var analysis = context.InvestmentEvent.DocumentAnalysis;
         var details = context.InvestmentEvent.RadarDetails;
+        if (details?.TradingAlertThrough is { } through && hasExposure && details.Novelty != "Repeat")
+            return new(AttentionPriority.Medium, ActionRequirement.Monitor, CapitalDecisionImpact.None,
+                context.InvestmentEvent.Summary,
+                $"O rebalanceamento do índice pode causar oscilações atípicas na negociação em {through:dd/MM/yyyy}.",
+                "Acompanhar o preço e o volume de negociação no dia do evento.", IntelligenceConfidence.High);
+
         var importance = RadarEventPolicy.Importance(context.InvestmentEvent, context.AnalysisImportance);
         var basis = details is null ? analysis?.AttentionBasis : details.AttentionBasis;
         var attentionReason = details is null ? analysis?.AttentionReason : details.AttentionReason;

@@ -19,6 +19,9 @@ public static class RadarEligibilityPolicy
     public static bool IsEligible(InvestmentEventType eventType, AnalysisClassification? classification,
         string? sourceCategory, string? sourceType, string? sourceSpecies, RadarEventDetails? details = null)
     {
+        if (TradingAlertPolicy.IsExpired(details, DateTimeOffset.UtcNow))
+            return false;
+
         if (eventType == InvestmentEventType.CapitalRaise
             || (classification == AnalysisClassification.CapitalRaise
                 && eventType is InvestmentEventType.Other or InvestmentEventType.Operational)

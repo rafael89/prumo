@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging.Abstractions;
 using Prumo.Application.Documents;
 using Prumo.Application.Intelligence;
+using Prumo.Application.Radar;
 using Prumo.Application.PortfolioImports;
 using Prumo.Domain.Entities;
 using Prumo.Domain.Enums;
@@ -17,6 +18,54 @@ namespace Prumo.Domain.Tests;
 
 public sealed class DocumentAnalysisProcessorTests
 {
+    [Fact]
+    public async Task Index_warning_promotes_an_informative_notice_and_expires_without_deleting_news()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = CreateDbContext();
+        var seeded = await SeedDocumentScenarioAsync(db, DateTimeOffset.UtcNow.AddDays(-1));
+        var today = TradingAlertPolicy.MarketDate(DateTimeOffset.UtcNow);
+        var text = $"No fechamento do mercado do dia {today:dd/MM/yyyy}, haverá o rebalanceamento da carteira do índice FTSE Russell. " +
+            "Esse processo pode provocar oscilações atípicas no preço e no volume de negociação das cotas.";
+        var ai = new Radar11AiService(new(AnalysisImportance.Informative, AnalysisClassification.Operational, false,
+            SuggestedAction.NoAction, "Rebalanceamento do índice", "Efeito na negociação", "Impacto", ["XPIN11"], 0.9m, "{}", []));
+        await CreateProcessor(db, new FakeFileStorage(PdfTestData.CreatePdfStream(text)),
+            new FakePdfTextExtractor(new(true, text, null)), ai).ProcessAsync(seeded.Job, ct);
+        db.ChangeTracker.Clear();
+        var analysis = await db.DocumentAnalyses.SingleAsync(ct);
+        Assert.Equal(AnalysisImportance.Relevant, analysis.Importance);
+        Assert.False(analysis.RequiresAction);
+        Assert.Equal(SuggestedAction.Monitor, analysis.SuggestedAction);
+        var radar = new RadarController(db);
+        async Task<RadarResponse> Read(bool notifications)
+        {
+            var result = await radar.Get(seeded.Position.PortfolioId, null, null, true, notifications, ct: ct);
+            return Assert.IsType<RadarResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+        async Task<DashboardResponse> Dashboard()
+        {
+            var result = await new PortfoliosController(db).GetDashboard(seeded.Position.PortfolioId, cancellationToken: ct);
+            return Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+        Assert.Equal(today, Assert.Single((await Dashboard()).AttentionNow!).TradingAlertThrough);
+        var alert = Assert.Single((await Read(true)).AttentionNow);
+        Assert.Equal(today, alert.TradingAlertThrough);
+        Assert.Equal(AttentionPriority.Medium, alert.AttentionPriority);
+        Assert.Equal(ActionRequirement.Monitor, alert.ActionRequirement);
+        Assert.Equal(CapitalDecisionImpact.None, alert.CapitalDecisionImpact);
+        var item = await db.InvestmentEvents.SingleAsync(ct);
+        item.SetRadarDetails(item.RadarDetails! with { TradingAlertThrough = today.AddDays(-1) });
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+        Assert.Empty((await Read(false)).AttentionNow);
+        Assert.Empty((await Read(true)).AttentionNow);
+        var dashboard = await Dashboard();
+        Assert.Empty(dashboard.AttentionNow!);
+        Assert.Equal(seeded.Document.Id, Assert.Single(dashboard.RecentUpdates!).DocumentId);
+        Assert.Equal(analysis.Id, (await db.DocumentAnalyses.SingleAsync(ct)).Id);
+        Assert.Equal(AssessmentStatus.Detected, (await db.PortfolioAssessments.SingleAsync(ct)).Status);
+    }
+
     [Fact]
     public async Task Previously_queued_offering_paperwork_is_ignored_without_calling_ai()
     {
@@ -607,13 +656,13 @@ public sealed class DocumentAnalysisProcessorTests
         return new PrumoDbContext(options);
     }
 
-    private static async Task<(Document Document, ProcessingJob Job, PortfolioPosition Position)> SeedDocumentScenarioAsync(PrumoDbContext dbContext)
+    private static async Task<(Document Document, ProcessingJob Job, PortfolioPosition Position)> SeedDocumentScenarioAsync(PrumoDbContext dbContext, DateTimeOffset? publishedAt = null)
     {
         var asset = new Asset("XPIN11", "XP Industrial", AssetType.Fii, "Real Estate");
         var portfolio = new Portfolio("Minha carteira");
         var position = new PortfolioPosition(portfolio.Id, asset.Id, 210m, 30.17m, 30.17m);
         position.SetPortfolioWeight(position.CurrentValue ?? 0m);
-        var document = new Document(asset.Id, DocumentType.RelevantFact, DateTimeOffset.Parse("2026-08-27T12:00:00Z"), "CVM", "doc-1", "https://example.test/documento", "fingerprint", "https://example.test/download.pdf");
+        var document = new Document(asset.Id, DocumentType.RelevantFact, publishedAt ?? DateTimeOffset.Parse("2026-08-27T12:00:00Z"), "CVM", "doc-1", "https://example.test/documento", "fingerprint", "https://example.test/download.pdf");
         document.MarkDownloaded("D:\\storage\\documents\\xpin11.pdf", "abc123");
         var job = new ProcessingJob(document.Id, ProcessingJobType.AnalyzeDocument, DateTimeOffset.UtcNow);
         job.Start(DateTimeOffset.UtcNow);

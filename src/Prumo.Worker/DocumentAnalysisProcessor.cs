@@ -201,6 +201,18 @@ public sealed partial class DocumentAnalysisProcessor
             return e with { RadarDetails = validated,
                 Facts = e.Facts.Where(fact => RadarEventPolicy.IsLiteral(extraction.Text, fact)).ToArray() };
         }).ToArray();
+        if (document.DocumentType is DocumentType.RelevantFact or DocumentType.Communication
+            && result.Classification is AnalysisClassification.Operational or AnalysisClassification.Other
+            && !result.RequiresAction && result.Importance != AnalysisImportance.Critical
+            && eventResults is [] or [{ EventType: InvestmentEventType.Operational or InvestmentEventType.Other,
+                RadarDetails.AttentionBasis: "UNKNOWN", RadarDetails.Importance: not "Critical" }]
+            && TradingAlertPolicy.Detect(normalizedText, document.PublishedAt) is { } alert)
+        {
+            var existing = eventResults.SingleOrDefault();
+            eventResults = [new(InvestmentEventType.Operational, existing?.OccurredAt,
+                existing?.Summary ?? result.Summary, existing?.Facts ?? [], [context.Ticker], alert)];
+            result = result with { SuggestedAction = SuggestedAction.Monitor };
+        }
         var globalImportance = eventResults.Length > 0
             ? eventResults.Select(e => Enum.Parse<AnalysisImportance>(e.RadarDetails!.Importance!)).Min()
             : result.Importance == AnalysisImportance.Critical ? AnalysisImportance.Relevant : result.Importance;

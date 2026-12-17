@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Prumo.Application.Abstractions;
 using Prumo.Application.Documents;
 using Prumo.Application.Portfolio;
+using Prumo.Application.Radar;
 using Prumo.Domain.Entities;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Persistence;
@@ -82,6 +83,50 @@ public sealed class HistoricalMaterialityReconciliationService
         var report = new HistoricalMaterialityReconciliationReport(inspected, eligible, changed, relevantToInformative, criticalToOther, unchanged, skipped, failures);
         logger.LogInformation("Historical materiality reconciliation completed: Inspected={Inspected} Eligible={Eligible} Changed={Changed} RelevantToInformative={RelevantToInformative} CriticalToOther={CriticalToOther} Unchanged={Unchanged} SkippedNotReconcilable={SkippedNotReconcilable} Failures={Failures}", report.Inspected, report.Eligible, report.Changed, report.RelevantToInformative, report.CriticalToOther, report.Unchanged, report.SkippedNotReconcilable, report.Failures);
         return report;
+    }
+
+    public async Task ReconcileTradingAlertsAsync(Func<Document, CancellationToken, Task<string?>> readSource, CancellationToken ct)
+    {
+        var since = DateTimeOffset.UtcNow.AddDays(-30);
+        var candidates = await db.DocumentAnalyses.Include(a => a.Document)
+            .Where(a => a.Document!.ProcessingStatus == DocumentProcessingStatus.Processed
+                && a.Document.PublishedAt >= since
+                && (a.Document.DocumentType == DocumentType.RelevantFact || a.Document.DocumentType == DocumentType.Communication)
+                && a.Importance == AnalysisImportance.Informative && !a.RequiresAction
+                && (a.Classification == AnalysisClassification.Operational || a.Classification == AnalysisClassification.Other)
+                && a.Summary.ToLower().Contains("rebalanceamento")
+                && db.PortfolioPositions.Any(p => p.AssetId == a.Document.AssetId && p.Quantity > 0))
+            .ToListAsync(ct);
+        foreach (var analysis in candidates)
+        {
+            var document = analysis.Document!;
+            var events = await db.InvestmentEvents.Include(e => e.AffectedAssets)
+                .Where(e => e.DocumentAnalysisId == analysis.Id).ToListAsync(ct);
+            if (events.Count > 1) continue;
+            var item = events.SingleOrDefault();
+            if (item is not null && (item.EventType is not (InvestmentEventType.Operational or InvestmentEventType.Other)
+                || item.RadarDetails?.AttentionBasis is "CHANGE" or "DEADLINE" or "DECISION"
+                || item.RadarDetails?.Importance == "Critical" || item.RadarDetails?.Novelty == "Repeat")) continue;
+
+            // A summary only selects candidates. Confirm the date and warning in literal evidence or the original PDF.
+            var alert = TradingAlertPolicy.Detect(item?.RadarDetails?.Evidence ?? "", document.PublishedAt);
+            if (alert is null && await readSource(document, ct) is { } text)
+                alert = TradingAlertPolicy.Detect(text, document.PublishedAt);
+            if (alert is null || TradingAlertPolicy.IsExpired(alert, DateTimeOffset.UtcNow)) continue;
+
+            if (item is null)
+            {
+                item = new InvestmentEvent(analysis.Id, InvestmentEventType.Operational, null, analysis.Summary, []);
+                item.Evidence.Add(new InvestmentEventEvidence(item.Id, analysis.Id, document.Id, alert.Evidence!));
+                db.InvestmentEvents.Add(item);
+            }
+            if (item.AffectedAssets.All(a => a.Id != document.AssetId))
+                item.AffectedAssets.Add(await db.Assets.SingleAsync(a => a.Id == document.AssetId, ct));
+            item.SetRadarDetails(alert);
+            analysis.ApplyDeterministicMateriality(AnalysisImportance.Relevant, false, SuggestedAction.Monitor);
+            await RecalculateAssessmentsAsync(analysis, item, ct);
+            await db.SaveChangesAsync(ct);
+        }
     }
 
     private async Task RecalculateAssessmentsAsync(DocumentAnalysis analysis, InvestmentEvent investmentEvent, CancellationToken ct)

@@ -242,10 +242,21 @@ function App() {
   })
   const notificationVersion = useQuery({
     queryKey: ['radar-notification-version', activePortfolio?.id],
-    queryFn: () => getJson<{ version: string }>(`/api/radar/notifications/version?portfolioId=${activePortfolio!.id}`),
+    queryFn: () => getJson<{ version: string; marketDate: string }>(`/api/radar/notifications/version?portfolioId=${activePortfolio!.id}`),
     enabled: Boolean(activePortfolio),
     refetchInterval: 20000,
   })
+  const marketDate = notificationVersion.data?.marketDate
+  const lastMarketDate = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!marketDate) return
+    if (lastMarketDate.current && lastMarketDate.current !== marketDate) {
+      void queryClient.invalidateQueries({ queryKey: ['radar'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-document-analysis'] })
+    }
+    lastMarketDate.current = marketDate
+  }, [marketDate, queryClient])
   const radarNotifications = useQuery({
     queryKey: ['radar-notifications', activePortfolio?.id, notificationVersion.data?.version],
     queryFn: () => getJson<RadarNotificationResponse>(`/api/radar?portfolioId=${activePortfolio!.id}&page=1&pageSize=100&requiresAttention=true&notificationPending=true`),

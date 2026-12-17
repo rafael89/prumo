@@ -12,6 +12,35 @@ namespace Prumo.Domain.Tests;
 public sealed class HistoricalMaterialityReconciliationTests
 {
     [Fact]
+    public async Task Trading_notice_repair_requires_source_confirmation_and_does_not_duplicate_alerts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = CreateDb(Guid.NewGuid().ToString("N"));
+        var asset = new Asset("TRXF11", "Fundo", AssetType.Fii, null);
+        var portfolio = new Portfolio("Carteira");
+        var position = new PortfolioPosition(portfolio.Id, asset.Id, 10, 100, 100);
+        position.SetPortfolioWeight(1000);
+        var document = new Document(asset.Id, DocumentType.RelevantFact, DateTimeOffset.UtcNow, "FNet",
+            "doc", "https://example.test/notice", "notice");
+        document.MarkProcessed();
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2);
+        var summary = $"Em {date:dd/MM/yyyy} haverá o rebalanceamento do índice FTSE. Isso pode gerar oscilações atípicas no preço.";
+        var analysis = new DocumentAnalysis(Guid.NewGuid(), document.Id, "test", "test", AnalysisImportance.Informative,
+            AnalysisClassification.Operational, false, SuggestedAction.NoAction, summary, "Impacto", "Carteira", [asset.Ticker], 1, "{}");
+        db.AddRange(portfolio, asset, position, document, analysis);
+        await db.SaveChangesAsync(ct);
+        var service = Service(db);
+        await service.ReconcileTradingAlertsAsync((_, _) => Task.FromResult<string?>(null), ct);
+        Assert.Empty(db.InvestmentEvents);
+        await service.ReconcileTradingAlertsAsync((_, _) => Task.FromResult<string?>(summary), ct);
+        await service.ReconcileTradingAlertsAsync((_, _) => throw new InvalidOperationException("Already repaired"), ct);
+        db.ChangeTracker.Clear();
+        Assert.Equal(AnalysisImportance.Relevant, (await db.DocumentAnalyses.SingleAsync(ct)).Importance);
+        Assert.Equal(date, (await db.InvestmentEvents.SingleAsync(ct)).RadarDetails?.TradingAlertThrough);
+        Assert.Equal(ActionRequirement.Monitor, (await db.PortfolioAssessments.SingleAsync(ct)).ActionRequirement);
+    }
+
+    [Fact]
     public async Task Reconciliation_persists_historical_reclassification_and_is_idempotent()
     {
         var databaseName = Guid.NewGuid().ToString("N");

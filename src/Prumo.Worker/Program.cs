@@ -116,7 +116,9 @@ IHost host = Host.CreateDefaultBuilder(args)
         services.AddHostedService<CvmFiiMonthlyIngestionWorker>();
         services.AddHostedService<DocumentStorageRepairWorker>();
         services.AddHostedService<StorageMaintenanceWorker>();
-        services.AddHostedService<DocumentDownloadWorker>();
+        services.AddSingleton<DocumentDownloadWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<DocumentDownloadWorker>());
+        services.AddHostedService<TradingAlertReconciliationWorker>();
         if (!string.Equals(aiProvider, "None", StringComparison.OrdinalIgnoreCase))
         {
             services.AddScoped<DocumentAnalysisProcessor>();

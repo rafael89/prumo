@@ -7,6 +7,7 @@ using Prumo.Api.Services;
 using Prumo.Application.Contributions;
 using Prumo.Application.Intelligence;
 using Prumo.Application.Portfolio;
+using Prumo.Application.Radar;
 using Prumo.Domain.Entities;
 using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Persistence;
@@ -148,15 +149,17 @@ public sealed class PerformanceOptimizationTests
         var controller = new RadarController(db);
         async Task<string> Version() => JsonSerializer.Serialize(Assert.IsType<OkObjectResult>((await controller.GetNotificationVersion(portfolio.Id, TestContext.Current.CancellationToken)).Result).Value);
         var initial = await Version();
+        var marketDate = TradingAlertPolicy.MarketDate(DateTimeOffset.UtcNow);
         var canonical = JsonSerializer.SerializeToUtf8Bytes(new
         {
             states = new[] { new { assessment.Id, assessment.Status, assessment.UserState, assessment.GeneratedAt, assessment.InvestmentEventVersion, EventVersion = assessment.InvestmentEvent!.Version } },
             positions = portfolio.Positions.Select(x => new { x.Id, x.UpdatedAt, asset.AssetClass }),
             targets = Array.Empty<object>(),
+            marketDate,
             Policy = PortfolioImpactAssessmentService.CurrentVersion
         });
         var version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(canonical));
-        Assert.Equal(JsonSerializer.Serialize(new { version }), initial);
+        Assert.Equal(JsonSerializer.Serialize(new { version, marketDate }), initial);
         Assert.Equal(initial, await Version());
         assessment.MarkSeen();
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);

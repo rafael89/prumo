@@ -48,6 +48,7 @@ export type DashboardAssessment = {
   documentImportance?: string
   events?: Array<{ investmentEventId: string; eventType: number; occurredAt: string | null; summary: string }>
   hasRadarAssessment?: boolean
+  tradingAlertThrough?: string | null
   isDistributionNotice?: boolean
 }
 
@@ -197,6 +198,7 @@ function RadarCard({ items, portfolioId }: { items: DashboardAssessment[]; portf
         <div className="shrink-0"><RadarPriorityIcon priority={item.attentionPriority} /></div>
         <div className="min-w-0 flex-1">
           <h3 className="line-clamp-2 text-sm font-semibold leading-5 text-slate-950"><span className="mr-2 text-amber-700">{item.asset}</span>{item.eventSummary}{(item.events?.length ?? 0) > 1 && <span className="ml-2 text-xs font-medium text-slate-500">· {item.events!.length} acontecimentos</span>}</h3>
+          {item.tradingAlertThrough && <p className="mt-1 text-xs font-medium text-amber-700">Acompanhar até {item.tradingAlertThrough.split('-').reverse().join('/')}</p>}
         </div>
         {formatRelativeDate(item.occurredAt) && <span className="shrink-0 text-xs text-slate-500">{formatRelativeDate(item.occurredAt)}</span>}
       </div> : <div key={item.assessmentId} className="grid min-w-0 grid-cols-2 gap-3 py-3 first:pt-0 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-start">
