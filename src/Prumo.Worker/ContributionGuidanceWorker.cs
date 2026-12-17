@@ -47,7 +47,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                     var deterministicDecision = new PortfolioDecisionService().DecideDeterministically(guidance.RequestedAmount, workItem.Candidates, investorPolicy);
                     var usedFallback = false;
                     var executionPath = "normal";
-                    var deterministicOptions = BuildScenarioOptions(deterministicDecision, workItem.Baseline, workItem.Candidates);
+                    var deterministicOptions = BuildScenarioOptions(deterministicDecision);
                     var eligibleCandidates = workItem.Candidates.Where(candidate => !candidate.HasBlock && candidate.ClassBudget > 0).ToArray();
                     var configuredProvider = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<AiProviderOptions>>().Value.Provider;
                     var deterministicMode = !configuredProvider.Equals("Gemini", StringComparison.OrdinalIgnoreCase)
@@ -56,18 +56,18 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                     {
                         usedFallback = true;
                         executionPath = "deterministic-configured";
-                        ApplyFallback(guidance, workItem.Baseline,
+                        ApplyFallback(guidance, deterministicDecision,
                             "A orientação foi calculada pelo motor de regras; a análise de aportes por IA está desativada na configuração.",
                             "deterministic-configured", workItem, executionPath);
                     }
-                    else if (eligibleCandidates.Length == 0)
+                    else if (eligibleCandidates.Length == 0 || deterministicDecision.RecommendedScenario is null)
                     {
                         usedFallback = true;
                         executionPath = "deterministic-fallback";
                         ApplyFallback(
                             guidance,
-                            workItem.Baseline,
-                            deterministicDecision.Reasons.FirstOrDefault() ?? "Não há candidato elegível dentro dos limites atuais.",
+                            deterministicDecision,
+                            "Não há candidato elegível dentro dos limites atuais.",
                             "no-eligible-candidates", workItem, executionPath);
                     }
                     else
@@ -84,7 +84,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             try
                             {
                                 review = await provider.ReviewAllocationAsync(job.PortfolioId, guidance.RequestedAmount, workItem.Candidates, deterministicOptions, investorPolicy, initialProjection, stoppingToken);
-                                reviewResolution = AllocationReviewResolver.Resolve(allocations, review, guidance.RequestedAmount, workItem.Candidates);
+                                reviewResolution = AllocationReviewResolver.Resolve(allocations, review, guidance.RequestedAmount, workItem.Candidates, deterministicDecision.RecommendedScenario.Allocations);
                                 if (!reviewResolution.ReviewAccepted)
                                     logger.LogWarning("Revisão da composição para o job de guidance {JobId} não foi aceita; a proposta inicial válida foi preservada: {Warning}", job.Id, reviewResolution.Warning);
                             }
@@ -103,9 +103,12 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             var finalProjection = reviewResolution.CompositionChangedAfterProjection
                                 ? CompositionProjectionEvaluator.Project(workItem.Candidates, finalAllocations)
                                 : initialProjection;
+                            var qualityCheck = ContributionQualityValidator.Evaluate(workItem.Candidates, deterministicDecision.RecommendedScenario.Allocations, finalAllocations);
+                            if (!qualityCheck.Accepted) throw new ContributionQualityException(qualityCheck);
                             var finalMetadata = reviewResolution.ReviewAccepted && review is not null ? review.Metadata : proposal.Metadata;
                             var finalReason = reviewResolution.ReviewAccepted && !string.IsNullOrWhiteSpace(review?.Reason) ? review.Reason : proposal.Reason;
                             finalReason = ContributionText.NormalizeCandidateKeys(ContributionText.NormalizeAssetClassNames(finalReason), workItem.Candidates);
+                            finalReason = WithWarnings(finalReason, qualityCheck);
                             var allocationMode = AllocationMode(finalAllocations, deterministicOptions);
                             metrics.RecordAiOutcome(allocationMode);
                             metrics.RecordAiOutcome($"composition-review-{reviewResolution.Outcome}");
@@ -131,11 +134,20 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 retryCount,
                                 investorPolicyId = investorPolicy.PolicyId,
                                 investorPolicyVersion = investorPolicy.PolicyVersion,
-                                decisionType = deterministicDecision.DecisionType.ToString(),
+                                optimizerVersion = ContributionQualityValidator.Version,
+                                evaluatedCompositions = deterministicDecision.EvaluatedCompositions,
+                                qualityCheck,
+                                reviewQualityCheck = reviewResolution.QualityCheck,
+                                decisionType = finalAllocations.Count switch
+                                {
+                                    0 => "NoAction",
+                                    1 => workItem.Candidates.Single(c => c.CandidateKey == finalAllocations[0].Key).HasPosition ? "ReinforceExisting" : "AddNewAsset",
+                                    _ => "SplitContribution"
+                                },
                                 rebalanceMode = deterministicDecision.RebalanceMode.ToString(),
-                                primaryNeed = deterministicDecision.PrimaryNeed,
+                                primaryNeed = NeedMetadata(deterministicDecision),
                                 structuralNeeds = deterministicDecision.StructuralNeeds,
-                                decisionEvidence = deterministicDecision.DecisionEvidence,
+                                decisionEvidence = allocationMode == "baseline" ? deterministicDecision.DecisionEvidence : null,
                                 assessmentVersions = workItem.Baseline.AssessmentVersions,
                                 evidenceCount = workItem.Baseline.Evidence.Count,
                                 candidateIntelligenceCandidateCount = workItem.Candidates.Count(x => x.CandidateIntelligence is not null),
@@ -206,7 +218,8 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                         {
                             usedFallback = true;
                             executionPath = "proposal-fallback";
-                            ApplyFallback(guidance, workItem.Baseline, FallbackReason(ex).Reason, FallbackReason(ex).Code, workItem, executionPath);
+                            var failure = FallbackReason(ex);
+                            ApplyFallback(guidance, deterministicDecision, failure.Reason, failure.Code, workItem, executionPath, (ex as ContributionQualityException)?.Check);
                             logger.LogWarning(ex, "Resposta da IA não utilizável para o job de guidance {JobId}; fallback determinístico aplicado", job.Id);
                         }
                     }
@@ -244,21 +257,55 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
         }
     }
 
-    private static void ApplyFallback(PersistedContributionGuidance guidance, ContributionGuidance fallback, string reason, string code, ContributionGuidanceWorkItem? workItem = null, string executionPath = "deterministic-fallback")
+    private static object? NeedMetadata(PortfolioDecision decision)
+        => decision.PrimaryNeed is { } need ? new { AssetClass = need.AssetClass.ToString(), need.CurrentPercentage, need.TargetPercentage, need.GapPercentagePoints } : null;
+
+    private static string WithWarnings(string reason, ContributionQualityCheck quality)
+        => quality.Warnings.Count == 0 ? reason : $"{reason} {string.Join(" ", quality.Warnings)}";
+
+    internal static void ApplyFallback(PersistedContributionGuidance guidance, PortfolioDecision decision, string reason,
+        string code, ContributionGuidanceWorkItem workItem, string executionPath, ContributionQualityCheck? rejected = null)
     {
-        var applied = ContributionIntelligenceApplier.ApplyFallback(fallback, reason);
-        guidance.UpdateIntelligence(
-            "deterministic-fallback",
-            "portfolio-rules",
-            ContributionIntelligenceAvailability.InsufficientIntelligence.ToString(),
-            applied.Reasons.FirstOrDefault() ?? reason,
-            JsonSerializer.Serialize(new { engineVersion = "R17.8", policyVersion = fallback.PortfolioHealthPolicyVersion, workerVersion = WorkerVersion, workerBuild = WorkerBuild, executionPath, investorPolicyId = InvestorPolicy.Current.PolicyId, investorPolicyVersion = InvestorPolicy.Current.PolicyVersion, assessmentVersions = fallback.AssessmentVersions, evidenceCount = fallback.Evidence.Count, candidateIntelligenceCandidateCount = workItem?.Candidates.Count(x => x.CandidateIntelligence is not null) ?? 0, candidateIntelligencePayloadLimited = workItem?.CandidateIntelligencePayloadLimited ?? false, candidatePayloadOriginalChars = workItem?.CandidatePayloadOriginalChars ?? 0, candidatePayloadProjectedChars = workItem?.CandidatePayloadProjectedChars ?? 0, candidatePayloadPersistedChars = workItem?.CandidatePayloadPersistedChars ?? 0, candidatePayloadReductionPercent = workItem?.CandidatePayloadReductionPercent ?? 0, candidatePayloadTruncatedEventCount = workItem?.CandidatePayloadTruncatedEventCount ?? 0, candidatePayloadTruncatedSummaryCount = workItem?.CandidatePayloadTruncatedSummaryCount ?? 0, candidateIntelligenceEvidenceReferenceCount = workItem?.Candidates.Sum(x => x.CandidateIntelligence?.Evidence.Count ?? 0), candidateIntelligenceAssessmentCount = workItem?.Candidates.Sum(x => x.CandidateIntelligence?.Assessments.Count ?? 0), candidateIntelligenceDocumentEvidenceCount = workItem?.Candidates.Sum(x => x.CandidateIntelligence?.Evidence.Count(e => e.Type == "Document") ?? 0), proposalContextChars = (int?)null, reviewContextChars = (int?)null, proposalEventCount = (int?)null, reviewEventCount = (int?)null, storagePayloadChars = workItem?.CandidatePayloadPersistedChars, storagePayloadLimited = false, proposalContextLimited = false, reviewContextLimited = false, fallbackReason = code, usedFallback = true, generatedAt = DateTimeOffset.UtcNow, classAllocations = applied.ClassAllocations }));
-        guidance.ReplaceAllocations(applied.Allocations.Select(allocation => new PersistedContributionGuidanceAllocation(
-            guidance.Id, allocation.AssetId!.Value, allocation.Amount, allocation.Reason, 0, JsonSerializer.Serialize(allocation.Evidence))));
+        var fallback = workItem.Baseline;
+        var allocations = decision.RecommendedScenario?.Allocations ?? [];
+        var projection = CompositionProjectionEvaluator.Project(workItem.Candidates, allocations);
+        var quality = ContributionQualityValidator.Evaluate(workItem.Candidates, allocations, allocations);
+        var explanation = string.Join(" ", decision.Reasons.Prepend(reason).Distinct());
+        guidance.UpdateIntelligence("deterministic-fallback", "portfolio-rules",
+            ContributionIntelligenceAvailability.InsufficientIntelligence.ToString(), WithWarnings(explanation, quality),
+            JsonSerializer.Serialize(new
+            {
+                engineVersion = ContributionQualityValidator.Version, optimizerVersion = ContributionQualityValidator.Version,
+                evaluatedCompositions = decision.EvaluatedCompositions, qualityCheck = quality, rejectedQualityCheck = rejected,
+                decisionType = decision.DecisionType.ToString(), rebalanceMode = decision.RebalanceMode.ToString(),
+                primaryNeed = NeedMetadata(decision), decisionEvidence = decision.DecisionEvidence,
+                finalAllocation = projection.ProposedAllocation, finalProjection = projection,
+                policyVersion = fallback.PortfolioHealthPolicyVersion, workerVersion = WorkerVersion, workerBuild = WorkerBuild,
+                executionPath, investorPolicyId = InvestorPolicy.Current.PolicyId, investorPolicyVersion = InvestorPolicy.Current.PolicyVersion,
+                assessmentVersions = fallback.AssessmentVersions, evidenceCount = fallback.Evidence.Count,
+                candidateIntelligenceCandidateCount = workItem.Candidates.Count(x => x.CandidateIntelligence is not null),
+                candidateIntelligencePayloadLimited = workItem.CandidateIntelligencePayloadLimited,
+                candidatePayloadOriginalChars = workItem.CandidatePayloadOriginalChars, candidatePayloadProjectedChars = workItem.CandidatePayloadProjectedChars,
+                candidatePayloadPersistedChars = workItem.CandidatePayloadPersistedChars, candidatePayloadReductionPercent = workItem.CandidatePayloadReductionPercent,
+                candidatePayloadTruncatedEventCount = workItem.CandidatePayloadTruncatedEventCount,
+                candidatePayloadTruncatedSummaryCount = workItem.CandidatePayloadTruncatedSummaryCount,
+                candidateIntelligenceEvidenceReferenceCount = workItem.Candidates.Sum(x => x.CandidateIntelligence?.Evidence.Count ?? 0),
+                candidateIntelligenceAssessmentCount = workItem.Candidates.Sum(x => x.CandidateIntelligence?.Assessments.Count ?? 0),
+                candidateIntelligenceDocumentEvidenceCount = workItem.Candidates.Sum(x => x.CandidateIntelligence?.Evidence.Count(e => e.Type == "Document") ?? 0),
+                storagePayloadChars = workItem.CandidatePayloadPersistedChars, fallbackReason = code,
+                usedFallback = true, generatedAt = DateTimeOffset.UtcNow
+            }));
+        guidance.ReplaceAllocations(allocations.Select(a =>
+        {
+            var candidate = workItem.Candidates.Single(c => c.CandidateKey == a.Key);
+            var evidence = fallback.Allocations.FirstOrDefault(x => x.Identity.Key == a.Key)?.Evidence ?? [];
+            return PersistedAllocation(guidance.Id, a, candidate, 0, JsonSerializer.Serialize(evidence));
+        }));
     }
 
     private static (string Reason, string Code) FallbackReason(Exception exception) => exception switch
     {
+        ContributionQualityException quality => ($"A composição da IA foi descartada. {quality.Check.Explanation}", "ai-inferior-allocation"),
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => ("A cota da IA foi excedida; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-quota-exceeded"),
         TimeoutException or TaskCanceledException => ("A IA não respondeu dentro do prazo; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-timeout"),
         InvalidOperationException { Message: not null } ex when ex.Message.StartsWith("A IA", StringComparison.Ordinal) => ("A IA respondeu em formato incompatível com as regras do Prumo; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-invalid-allocation"),
@@ -291,60 +338,19 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
             string.IsNullOrWhiteSpace(guidance.Reasoning) ? projection : $"{guidance.Reasoning}\n{projection}", guidance.MetadataJson);
     }
 
-    private static PersistedContributionGuidanceAllocation PersistedAllocation(Guid guidanceId, CandidateAllocation allocation, ContributionCandidate candidate, decimal confidence)
+    private static PersistedContributionGuidanceAllocation PersistedAllocation(Guid guidanceId, CandidateAllocation allocation, ContributionCandidate candidate, decimal confidence, string evidence = "[]")
     {
+        var reason = ContributionGuidanceCalculator.AllocationReason(candidate, allocation.Amount);
         var identity = allocation.Identity;
-        if (identity.AssetId is Guid assetId) return new(guidanceId, assetId, allocation.Amount, candidate.Ticker, confidence, "[]");
+        if (identity.AssetId is Guid assetId) return new(guidanceId, assetId, allocation.Amount, reason, confidence, evidence);
         var external = identity.External!;
-        return new(guidanceId, identity.Key.Value, external.Provider, candidate.Ticker, candidate.ExternalName ?? candidate.Ticker, candidate.AssetClass, candidate.AssetType, external.Exchange, candidate.TradingCurrency, candidate.Sector, candidate.ExternalSourceReference, allocation.Amount, candidate.Ticker, confidence, "[]");
+        return new(guidanceId, identity.Key.Value, external.Provider, candidate.Ticker, candidate.ExternalName ?? candidate.Ticker, candidate.AssetClass, candidate.AssetType, external.Exchange, candidate.TradingCurrency, candidate.Sector, candidate.ExternalSourceReference, allocation.Amount, reason, confidence, evidence);
     }
 
-    private static ContributionScenarioOption[] BuildScenarioOptions(PortfolioDecision decision, ContributionGuidance baseline, IReadOnlyList<ContributionCandidate> candidates)
+    internal static ContributionScenarioOption[] BuildScenarioOptions(PortfolioDecision decision)
     {
         var options = new List<ContributionScenarioOption>();
-        if (decision.RecommendedScenario is null)
-        {
-            if (decision.DecisionType == PortfolioDecisionType.NoAction)
-                return new[]
-                {
-                    new ContributionScenarioOption(
-                        "scenario:no-action",
-                        Array.Empty<CandidateAllocation>(),
-                        0m,
-                        decision.Reasons.FirstOrDefault() ?? "Não há uma necessidade de alocação suficientemente relevante agora.",
-                        null,
-                        new[] { "A carteira está dentro da tolerância definida para as alocações-alvo." },
-                        0m,
-                        0m)
-                };
-
-            var candidateKeys = candidates.Select(x => x.CandidateKey).ToHashSet();
-            var eligible = candidates.Where(x => !x.HasBlock && x.ClassBudget >= baseline.ContributionAmount)
-                .OrderByDescending(x => x.DecisionScore).ThenBy(x => x.RecentContributionCount).ThenBy(x => x.Ticker, StringComparer.Ordinal)
-                .Take(3).ToArray();
-            options.AddRange(eligible.Select((candidate, index) => new ContributionScenarioOption(
-                $"scenario:candidate:{index + 1}",
-                new[] { new CandidateAllocation(candidate.Identity, baseline.ContributionAmount) },
-                0m,
-                $"{candidate.Ticker} é um candidato elegível para o aporte dentro dos limites conhecidos.",
-                decision.PrimaryNeed?.AssetClass.ToString(),
-                new[] { "A seleção considera os candidatos válidos, os bloqueios do Radar e os limites da carteira." },
-                0m,
-                0m)));
-            if (options.Count == 0)
-            {
-                var baselineAllocations = baseline.Allocations
-                    .Where(x => x.AssetId is not null)
-                    .Select(x => new CandidateAllocation(CandidateIdentity.Known(x.AssetId!.Value), x.Amount))
-                    .Where(x => candidateKeys.Contains(x.Key))
-                    .ToArray();
-                if (baselineAllocations.Length > 0)
-                    options.Add(new ContributionScenarioOption("scenario:baseline-partial", baselineAllocations, 0m, "Distribuição parcial segura calculada pelas regras da carteira.", decision.PrimaryNeed?.AssetClass.ToString(), new[] { "Preserva apenas a parte do aporte que respeita os limites conhecidos." }, 0m, 0m));
-            }
-            if (options.Count == 0)
-                options.Add(new ContributionScenarioOption("scenario:no-action", Array.Empty<CandidateAllocation>(), 0m, "Não há candidato elegível para este aporte.", decision.PrimaryNeed?.AssetClass.ToString(), new[] { "Não existem ativos válidos e desbloqueados para recomendar." }, 0m, 0m));
-            return options.ToArray();
-        }
+        if (decision.RecommendedScenario is null) return [];
         var primaryNeed = decision.PrimaryNeed?.AssetClass.ToString();
         var summary = decision.RebalanceMode == ContributionRebalanceMode.Maintenance
             ? "Cenário de manutenção: não há classe prioritária; compara benefícios marginais entre destinos elegíveis."
@@ -365,7 +371,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
         return new(key, scenario.Allocations, scenario.Improvement, summary, primaryNeed, structuralReasons, scenario.DeviationBefore, scenario.DeviationAfter);
     }
 
-    private async Task<(AllocationProposal Proposal, IReadOnlyList<CandidateAllocation> Allocations, int RetryCount)> ProposeValidatedAllocationAsync(
+    internal async Task<(AllocationProposal Proposal, IReadOnlyList<CandidateAllocation> Allocations, int RetryCount)> ProposeValidatedAllocationAsync(
         IContributionIntelligenceProvider provider,
         Guid portfolioId,
         decimal amount,
@@ -382,6 +388,8 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
             {
                 var proposal = await provider.ProposeAllocationAsync(portfolioId, amount, candidates, deterministicReferences, investorPolicy, rejectionReason, cancellationToken);
                 var allocations = AllocationProposalValidator.Validate(proposal, amount, candidates);
+                var check = ContributionQualityValidator.Evaluate(candidates, deterministicReferences[0].Allocations, allocations, proposal.Reason);
+                if (!check.Accepted) throw new ContributionQualityException(check);
                 if (!HasGroundedReason(proposal))
                     throw new InvalidOperationException("A IA retornou uma justificativa insuficiente para a alocação proposta.");
                 if (attempt > 0) metrics.RecordAiOutcome("retry-succeeded");
@@ -409,9 +417,9 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
 
     private static bool HasGroundedReason(AllocationProposal proposal)
     {
+        if (string.IsNullOrWhiteSpace(proposal.Reason) || proposal.Reason.Trim().Length < 12) return false;
         var text = $"{proposal.Reason} {string.Join(" ", proposal.PrimaryFactors)}".Trim().ToLowerInvariant();
-        if (string.Equals(proposal.DecisionType, "NoAction", StringComparison.OrdinalIgnoreCase)) return text.Length >= 12;
-        if (text.Length < 12) return false;
+        if (string.Equals(proposal.DecisionType, "NoAction", StringComparison.OrdinalIgnoreCase)) return true;
         var criteria = new[] { "classe", "target", "desvio", "divers", "concent", "aporte", "assessment", "bloque", "exposi", "posi", "recente" };
         return criteria.Any(text.Contains);
     }
@@ -438,13 +446,6 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
         return JsonSerializer.Deserialize<ContributionGuidanceWorkItem>(json)
             ?? throw new InvalidOperationException("Contexto da orientação de aporte inválido.");
     }
-
-    private static PersistedContributionGuidanceAllocation[] ToPersistedAllocations(Guid guidanceId, ContributionScenarioOption scenario, IReadOnlyList<ContributionCandidate> candidates)
-        => scenario.Allocations.Select(allocation => PersistedAllocation(
-            guidanceId,
-            allocation,
-            candidates.Single(candidate => candidate.CandidateKey == allocation.Key),
-            1)).ToArray();
 
     private static PersistedContributionGuidanceAllocation[] ToPersistedAllocations(Guid guidanceId, IReadOnlyList<CandidateAllocation> allocations, IReadOnlyList<ContributionCandidate> candidates, string confidence)
     {

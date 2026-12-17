@@ -36,7 +36,7 @@ export function describeContributionAnalysis(guidance: Guidance | null) {
     contextMessage = guidance.allocations.length === 0 && !guidance.classAllocations?.length
       ? 'A IA analisou os candidatos e concluiu que nenhum aporte em ativo atende aos limites atuais com segurança.'
       : guidance.allocatedAmount > 0 && guidance.allocatedAmount < guidance.requestedAmount
-        ? 'A IA analisou a distribuição parcial; o valor restante permaneceu sem alocação porque não havia outra alternativa elegível.'
+        ? 'A IA propôs uma distribuição parcial. O saldo ficou disponível para um próximo aporte.'
         : 'A IA construiu esta distribuição dentro do universo elegível e dos limites validados pelo Prumo.'
   }
   return { isFallback, isAiAssisted, contextMessage }

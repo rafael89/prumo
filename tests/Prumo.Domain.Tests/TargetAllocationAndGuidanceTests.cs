@@ -175,15 +175,17 @@ public sealed class TargetAllocationAndGuidanceTests
         var result = Calculate(4000, (AssetClass.BrazilianStock, 50000, 50m), (AssetClass.Fii, 50000, 50m));
         Assert.Equal(ContributionGuidanceStatus.Calculated, result.Status);
         Assert.Equal(4000, result.AllocatedAmount);
-        Assert.Single(result.Allocations);
+        Assert.Equal(2, result.Allocations.Count);
+        Assert.All(result.Allocations, allocation => Assert.Equal(2000m, allocation.Amount));
         Assert.Equal(0, result.UnallocatedAmount);
     }
 
     [Fact]
-    public void Guidance_uses_marginal_candidate_ranking_when_classes_are_aligned()
+    public void Guidance_preserves_unequal_targets_when_classes_are_aligned()
     {
         var result = Calculate(10000, (AssetClass.BrazilianStock, 60000, 60m), (AssetClass.Fii, 40000, 40m));
-        Assert.Equal(10000, result.Allocations.Single(x => x.AssetClass == AssetClass.Fii).Amount);
+        Assert.Equal(6000, result.Allocations.Single(x => x.AssetClass == AssetClass.BrazilianStock).Amount);
+        Assert.Equal(4000, result.Allocations.Single(x => x.AssetClass == AssetClass.Fii).Amount);
     }
 
     [Fact]
@@ -259,8 +261,8 @@ public sealed class TargetAllocationAndGuidanceTests
             },
             Array.Empty<GuidanceAssessment>()));
 
-        Assert.Equal(untouched, result.Allocations.Single().AssetId);
-        Assert.Contains(result.AvoidedCandidates, candidate => candidate.AssetId == recent && candidate.Reason.Contains("recebeu 1 aporte", StringComparison.Ordinal));
+        Assert.True(result.Allocations.Single(x => x.AssetId == untouched).Amount > 50m);
+        Assert.Equal(100m, result.AllocatedAmount);
     }
 
     [Fact]
@@ -278,7 +280,8 @@ public sealed class TargetAllocationAndGuidanceTests
             },
             Array.Empty<GuidanceAssessment>()));
 
-        Assert.Equal(diversifiedSector, result.Allocations.Single().AssetId);
+        Assert.True(result.Allocations.Single(x => x.AssetId == diversifiedSector).Amount > 50m);
+        Assert.Equal(100m, result.AllocatedAmount);
     }
 
     [Fact]

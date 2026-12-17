@@ -32,7 +32,7 @@ public sealed class ContributionGuidanceControllerTests
         var guidances = await db.ContributionGuidances.OrderBy(x => x.GeneratedAt).ToListAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(2, guidances.Count);
         Assert.Equal(oldGuidance.Id, guidances[0].Id);
-        Assert.Equal("R4-9.2", guidances[1].EngineVersion);
+        Assert.Equal(ContributionQualityValidator.Version, guidances[1].EngineVersion);
         Assert.Equal("pending-ai", guidances[1].Provider);
         Assert.Equal(ContributionGuidanceJobStatus.Queued, await db.ContributionGuidanceJobs
             .Where(x => x.ContributionGuidanceId == guidances[1].Id)
@@ -45,7 +45,7 @@ public sealed class ContributionGuidanceControllerTests
     {
         await using var db = CreateDbContext();
         var (portfolio, targets) = await SeedPortfolioAsync(db);
-        var currentGuidance = AddCompletedGuidance(db, portfolio, targets, "R4-9.2");
+        var currentGuidance = AddCompletedGuidance(db, portfolio, targets, ContributionQualityValidator.Version);
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         var result = await CreateController(db).Generate(portfolio.Id, new ContributionRequest(4_000m), CancellationToken.None);
@@ -54,7 +54,7 @@ public sealed class ContributionGuidanceControllerTests
         var guidances = await db.ContributionGuidances.OrderBy(x => x.GeneratedAt).ToListAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(2, guidances.Count);
         Assert.Equal(currentGuidance.Id, guidances[0].Id);
-        Assert.Equal("R4-9.2", guidances[1].EngineVersion);
+        Assert.Equal(ContributionQualityValidator.Version, guidances[1].EngineVersion);
         Assert.Equal("pending-ai", guidances[1].Provider);
         Assert.Equal(ContributionGuidanceJobStatus.Queued, await db.ContributionGuidanceJobs
             .Where(x => x.ContributionGuidanceId == guidances[1].Id)
@@ -133,6 +133,9 @@ public sealed class ContributionGuidanceControllerTests
         var (portfolio, targets) = await SeedPortfolioAsync(db);
         var catalogAsset = new Asset("WEGE3", "WEG", AssetType.Stock, "Industrial");
         db.Assets.Add(catalogAsset);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        db.AssetPrices.AddRange(new AssetPrice(catalogAsset.Id, today.AddDays(-1), 30m, "BRL", "test", DateTimeOffset.UtcNow),
+            new AssetPrice(catalogAsset.Id, today, 32.55m, "BRL", "test", DateTimeOffset.UtcNow));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         var result = await CreateController(db).Generate(portfolio.Id, new ContributionRequest(4_000m), CancellationToken.None);
@@ -142,7 +145,8 @@ public sealed class ContributionGuidanceControllerTests
         var workItem = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson);
         Assert.NotNull(workItem);
         Assert.DoesNotContain("positions", job.CandidatesJson, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(workItem!.Candidates, candidate => candidate.Identity.AssetId == catalogAsset.Id && !candidate.HasPosition);
+        var catalog = Assert.Single(workItem!.Candidates, candidate => candidate.Identity.AssetId == catalogAsset.Id && !candidate.HasPosition);
+        Assert.Equal(32.55m, catalog.ToRuntime().UnitPrice);
         Assert.All(workItem.Candidates, candidate => Assert.NotNull(candidate.CandidateIntelligence));
     }
 

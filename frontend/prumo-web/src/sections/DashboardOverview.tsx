@@ -322,7 +322,6 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
     <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700">Últimas notícias</p>
     {items.length === 0 ? <p className="mt-5 rounded-2xl bg-stone-50 p-5 text-sm text-slate-500">Nenhum documento recente para consultar.</p> : <div className="mt-4 divide-y divide-slate-100">
       {items.map(item => {
-        const date = formatRelativeDate(item.occurredAt)
         const rowClass = 'flex w-full min-w-0 items-center gap-2 py-3 text-left first:pt-0'
         const documents = item.groupedDocuments
         if (documents && documents.length > 1) {
@@ -334,16 +333,15 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
                 {reportLabel ? `${documents.length} ${reportLabel} publicados` : newsPreview(item.eventSummary)}
               </span>
               {!reportLabel && <span className="shrink-0 text-xs text-slate-500">{documents.length} documentos</span>}
-              <span className="shrink-0 text-xs text-slate-500">{date}</span>
               <FontAwesomeIcon icon={faChevronDown} aria-hidden="true" className="shrink-0 text-xs text-slate-500 transition-transform group-open:rotate-180" />
             </summary>
             <ul className="mb-3 ml-2 space-y-1 border-l border-slate-200 pl-3">
               {documents.map(document => <li key={document.documentId ?? document.assessmentId}>
                 <button type="button" onClick={() => setSelectedItem(document)} className="flex w-full min-w-0 flex-col gap-1 rounded-lg px-2 py-2 text-left text-sm leading-5 text-slate-700 transition hover:bg-stone-50 sm:flex-row sm:items-center sm:gap-3">
                   <span className="line-clamp-2 min-w-0 wrap-anywhere sm:block sm:flex-1 sm:truncate">{!reportLabel && <NewsTicker asset={document.asset} importance={document.documentImportance} />}{newsPreview(document.eventSummary)}</span>
-                  {document.occurredAt && <time dateTime={document.occurredAt} className="shrink-0 text-xs whitespace-nowrap text-slate-500 tabular-nums">
+                  {document.occurredAt ? <time dateTime={document.occurredAt} className="shrink-0 text-xs whitespace-nowrap text-slate-500 tabular-nums">
                     <span className="sr-only">Publicado em </span>{publicationDate.format(new Date(document.occurredAt))}
-                  </time>}
+                  </time> : <span className="shrink-0 text-xs text-slate-500">Sem data informada</span>}
                 </button>
               </li>)}
             </ul>
@@ -357,7 +355,7 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
             </span> : <NewsTicker asset={item.asset} importance={item.documentImportance} />}
             {newsPreview(item.eventSummary)}
           </span>
-          {date && <span className="shrink-0 text-xs text-slate-500">{date}</span>}
+          <span className="shrink-0 text-xs text-slate-500">{formatRelativeDate(item.occurredAt)}</span>
         </>
         return item.documentId
           ? <button key={item.assessmentId} type="button" onClick={() => setSelectedItem(item)} className={`${rowClass} transition hover:bg-stone-50`}>{content}</button>

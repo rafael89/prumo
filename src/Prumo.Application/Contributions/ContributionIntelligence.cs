@@ -67,6 +67,8 @@ public sealed record ContributionCandidate(
     string? TradingCurrency = null,
     CandidateFinancialSnapshot? FinancialSnapshot = null)
 {
+    // Local BRL price for instruments traded in whole units. Null means amount-only guidance.
+    public decimal? UnitPrice { get; init; }
     public bool IsEstablishingPosition { get; init; }
     public CandidateIntelligence? CandidateIntelligence { get; init; }
     public string? ExternalName { get; init; }
@@ -224,7 +226,8 @@ public sealed record PersistedContributionCandidate(
     UnderlyingSectorExposure UnderlyingSectorExposure,
     CandidateIntelligence? CandidateIntelligence,
     string? ExternalName,
-    string? ExternalSourceReference)
+    string? ExternalSourceReference,
+    decimal? UnitPrice = null)
 {
     public static PersistedContributionCandidate From(ContributionCandidate candidate) => new(
         candidate.Identity, candidate.Ticker, candidate.AssetClass, candidate.CurrentValue, candidate.CurrentWeight,
@@ -235,7 +238,7 @@ public sealed record PersistedContributionCandidate(
         candidate.GeographicExposureCoverage, candidate.GeographicExposures, candidate.EconomicCurrencyExposureCoverage,
         candidate.CurrencyExposures, candidate.ListingCountryCode, candidate.TradingCurrency, candidate.FinancialSnapshot,
         candidate.IsEstablishingPosition, candidate.FundType, candidate.UnderlyingSectorExposure,
-        candidate.CandidateIntelligence, candidate.ExternalName, candidate.ExternalSourceReference);
+        candidate.CandidateIntelligence, candidate.ExternalName, candidate.ExternalSourceReference, candidate.UnitPrice);
 
     public ContributionCandidate ToRuntime()
         => new(Identity, Ticker, AssetClass, CurrentValue, CurrentWeight, CurrentClassWeight, TargetClassWeight, ClassBudget,
@@ -245,7 +248,7 @@ public sealed record PersistedContributionCandidate(
             GeographicExposures, EconomicCurrencyExposureCoverage, CurrencyExposures, ListingCountryCode, TradingCurrency,
             FinancialSnapshot)
         {
-            IsEstablishingPosition = IsEstablishingPosition, FundType = FundType,
+            UnitPrice = UnitPrice, IsEstablishingPosition = IsEstablishingPosition, FundType = FundType,
             UnderlyingSectorExposure = UnderlyingSectorExposure, CandidateIntelligence = CandidateIntelligence,
             ExternalName = ExternalName, ExternalSourceReference = ExternalSourceReference
         };
@@ -292,6 +295,8 @@ public static class AllocationProposalValidator
             throw new InvalidOperationException("A IA retornou um candidato inexistente ou bloqueado.");
         if (proposal.Allocations.Any(x => x.Amount <= 0 || decimal.Round(x.Amount, 2) != x.Amount))
             throw new InvalidOperationException("A IA retornou um valor de alocação inválido.");
+        if (proposal.Allocations.Any(x => byKey[x.CandidateKey].UnitPrice is > 0 and var price && x.Amount % price != 0))
+            throw new InvalidOperationException("A IA deve usar quantidades inteiras quando o preço unitário estiver disponível.");
         if (proposal.Allocations.GroupBy(x => x.CandidateKey).Any(x => x.Count() > 1))
             throw new InvalidOperationException("A IA retornou o mesmo candidato mais de uma vez.");
         if (decimal.Round(proposal.Allocations.Sum(x => x.Amount), 2) > decimal.Round(contributionAmount, 2))

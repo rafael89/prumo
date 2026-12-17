@@ -9,7 +9,8 @@ public static class ContributionProjectionEvaluator
         var allocationByClass = allocations.GroupBy(x => x.Key).ToDictionary(x => x.Key, x => x.Sum(y => y.Amount));
         var currentTotal = candidates.Sum(x => x.CurrentValue);
         var allocatedTotal = allocationByClass.Values.Sum();
-        if (currentTotal + allocatedTotal <= 0) return decimal.MaxValue;
+        if (currentTotal + allocatedTotal <= 0)
+            return candidates.GroupBy(x => x.AssetClass).Sum(g => Math.Abs(g.First().TargetClassWeight));
         return candidates.GroupBy(x => x.AssetClass).Sum(group =>
         {
             var first = group.First();

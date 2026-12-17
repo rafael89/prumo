@@ -122,7 +122,8 @@ public sealed class RadarControllerBulkTests
             portfolio.Positions.Add(new PortfolioPosition(portfolio.Id, fund.Id, 10m, 10m, 10m));
         db.AddRange(portfolio, lvbi, hglg);
         AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
-            "Incorporação do LVBI11 pelo HGLG com efetivação em 14/12/2026 e conversão de cotas em 17/12/2026.");
+            "Incorporação do LVBI11 pelo HGLG com efetivação em 14/12/2026 e conversão de cotas em 17/12/2026.",
+            publishedAt: DateTimeOffset.UtcNow.AddDays(-2));
         AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
             "Efetivação da incorporação do LVBI11 pelo HGLG11 ao fechamento do mercado em 14 de dezembro de 2026.");
         AddDocumentAssessment(db, portfolio, lvbi, ActionRequirement.Review, AssessmentStatus.Active,
@@ -148,6 +149,8 @@ public sealed class RadarControllerBulkTests
         Assert.Equal(2, dashboard.RecentUpdatesTotalItems);
         var group = Assert.Single(dashboard.RecentUpdates!, item => item.GroupedDocuments is not null);
         Assert.Equal(documentIds.Select(id => (Guid?)id), group.GroupedDocuments!.Select(item => item.DocumentId).Order());
+        var publicationDates = await db.Documents.ToDictionaryAsync(d => d.Id, d => d.PublishedAt, ct);
+        Assert.All(group.GroupedDocuments!, child => Assert.Equal(publicationDates[child.DocumentId!.Value], child.OccurredAt));
 
         var first = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(
             (await portfolios.GetNews(portfolio.Id, pageSize: 1, cancellationToken: ct)).Result).Value);
@@ -156,6 +159,8 @@ public sealed class RadarControllerBulkTests
         Assert.Equal(2, first.TotalItems);
         Assert.Equal(1, next.TotalItems);
         Assert.Equal(dashboard.RecentUpdates!.Select(item => item.DocumentId), first.Items.Concat(next.Items).Select(item => item.DocumentId));
+        var pagedGroup = Assert.Single(first.Items.Concat(next.Items), item => item.GroupedDocuments is not null);
+        Assert.All(pagedGroup.GroupedDocuments!, child => Assert.Equal(publicationDates[child.DocumentId!.Value], child.OccurredAt));
     }
 
     [Fact]
@@ -301,9 +306,9 @@ public sealed class RadarControllerBulkTests
         Assert.Equal(1, response.RequiresAttention);
     }
 
-    private static PortfolioAssessment AddDocumentAssessment(PrumoDbContext db, Portfolio portfolio, Asset asset, ActionRequirement action, AssessmentStatus status, string summary = "Evento")
+    private static PortfolioAssessment AddDocumentAssessment(PrumoDbContext db, Portfolio portfolio, Asset asset, ActionRequirement action, AssessmentStatus status, string summary = "Evento", DateTimeOffset? publishedAt = null)
     {
-        var document = new Document(asset.Id, (DocumentType)0, DateTimeOffset.UtcNow, "Teste", null, "https://example.com/document", Guid.NewGuid().ToString());
+        var document = new Document(asset.Id, (DocumentType)0, publishedAt ?? DateTimeOffset.UtcNow, "Teste", null, "https://example.com/document", Guid.NewGuid().ToString());
         var analysis = new DocumentAnalysis(Guid.NewGuid(), document.Id, "test", "test-v1", AnalysisImportance.Relevant,
             AnalysisClassification.Other, action != ActionRequirement.None, SuggestedAction.Monitor,
             "Resumo", "Impacto do documento", "Impacto da carteira", [asset.Ticker], 1, "{}");

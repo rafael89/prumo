@@ -134,11 +134,10 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                 a.Id, x.CapitalDecisionImpact, x.Status, x.InvestmentEvent.Evidence.FirstOrDefault()?.Reference, x.AssessmentVersion,
                 x.AttentionPriority, x.ActionRequirement, x.Summary, x.WhyItMatters, x.SuggestedBehavior, ConfidenceValue(x.Confidence), x.Id))).ToList();
         var intelligenceContextKey = ContributionIntelligenceContextKeyCalculator.Calculate(inputs);
-        var baseline = new ContributionGuidanceCalculator().Calculate(new ContributionGuidanceInput(portfolioId, amount, health, positions, inputs));
-        var classBudgets = baseline.Allocations.GroupBy(x => x.AssetClass).ToDictionary(x => x.Key, x => x.Sum(a => a.Amount));
+        var classBudgets = ContributionGuidanceCalculator.ClassBudgets(amount, health, positions);
         var blockedAssetIds = inputs.Where(x => x.Impact == CapitalDecisionImpact.Block).Select(x => x.AssetId).ToHashSet();
         var contextualAssetIds = positions.Where(x => !blockedAssetIds.Contains(x.AssetId)
-                && (requiresRebalance ? classBudgets.GetValueOrDefault(x.AssetClass) : amount) > 0)
+                && classBudgets.GetValueOrDefault(x.AssetClass) > 0)
             .Select(x => x.AssetId).ToHashSet();
         var eventsByAssessment = assessments.ToDictionary(x => x.Id, x => x.InvestmentEvent!);
         var assessmentEventIds = assessments.Select(x => x.InvestmentEventId).ToHashSet();
@@ -160,6 +159,19 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             .Concat(eventsByAssessment.Values.DistinctBy(e => e.Id).SelectMany(e => e.AffectedAssets.Where(a => ids.Contains(a.Id)).Select(a => (a.Id, Event: e))))
             .ToLookup(x => x.Id, x => x.Event);
         var inputsByAsset = inputs.ToLookup(x => x.AssetId);
+        var prices = portfolio.Positions.Where(x => x.CurrentPrice > 0)
+            .ToDictionary(x => x.AssetId, x => x.CurrentPrice!.Value);
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var catalogIds = catalogCandidates.Select(x => x.Id).ToArray();
+        if (catalogIds.Length > 0)
+        {
+            var latest = await db.AssetPrices.AsNoTracking()
+                .Where(x => catalogIds.Contains(x.AssetId) && x.Currency == "BRL" && x.PriceDate <= today)
+                .GroupBy(x => x.AssetId)
+                .Select(g => g.OrderByDescending(x => x.PriceDate).ThenByDescending(x => x.FetchedAt).ThenBy(x => x.Id).First())
+                .ToListAsync(ct);
+            foreach (var price in latest) prices[price.AssetId] = price.Close;
+        }
         var candidates = positions.Select(position =>
         {
             var contexts = inputsByAsset[position.AssetId].Select(x =>
@@ -174,7 +186,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             }).ToArray();
             var deviation = deviations.GetValueOrDefault(position.AssetClass);
             var candidate = new ContributionCandidate(CandidateIdentity.Known(position.AssetId), position.Ticker, position.AssetClass, position.CurrentValue, position.CurrentWeight,
-                deviation?.CurrentPercentage ?? 0, deviation?.TargetPercentage ?? 0, requiresRebalance ? classBudgets.GetValueOrDefault(position.AssetClass) : amount,
+                deviation?.CurrentPercentage ?? 0, deviation?.TargetPercentage ?? 0, classBudgets.GetValueOrDefault(position.AssetClass),
                 blockedAssetIds.Contains(position.AssetId), contexts,
                 position.AssetType, position.Sector, position.RecentContributionAmount, position.RecentContributionCount,
                 position.LastContributionAt, position.SectorWeightWithinClass, position.HasPosition,
@@ -183,6 +195,9 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                 position.GeographicExposures, position.EconomicCurrencyExposureCoverage, position.CurrencyExposures,
                 position.ListingCountryCode, position.TradingCurrency, position.FinancialSnapshot)
             {
+                UnitPrice = position.AssetType is AssetType.Stock or AssetType.Fii or AssetType.Etf
+                    && (position.TradingCurrency is null or "BRL") && decimal.Round(prices.GetValueOrDefault(position.AssetId), 2) is > 0 and var price
+                    ? price : null,
                 FundType = position.FundType,
                 UnderlyingSectorExposure = position.UnderlyingSectorExposure,
                 IsEstablishingPosition = position.IsEstablishingPosition
@@ -196,6 +211,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             };
         }).ToArray();
 
+        var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates);
         return new(intelligenceContextKey, baseline, positions, candidates);
     }
 

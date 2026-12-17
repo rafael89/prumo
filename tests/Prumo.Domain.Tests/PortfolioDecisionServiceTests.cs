@@ -48,7 +48,9 @@ public sealed class PortfolioDecisionServiceTests
         Assert.Equal(ContributionRebalanceMode.Maintenance, result.RebalanceMode);
         Assert.NotEqual(PortfolioDecisionType.NoAction, result.DecisionType);
         Assert.Null(result.PrimaryNeed);
-        Assert.Equal(second, result.RecommendedScenario!.Allocations.Single().AssetId);
+        Assert.Equal(81m, result.RecommendedScenario!.Allocations.Single(x => x.AssetId == first).Amount);
+        Assert.Equal(19m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == second).Amount);
+        Assert.Equal(0m, result.RecommendedScenario.DeviationAfter);
     }
 
     [Fact]
@@ -67,8 +69,10 @@ public sealed class PortfolioDecisionServiceTests
         Assert.Equal(ContributionRebalanceMode.Maintenance, result.RebalanceMode);
         Assert.Equal(PortfolioDecisionType.SplitContribution, result.DecisionType);
         Assert.Equal(100m, result.RecommendedScenario!.Allocations.Sum(x => x.Amount));
-        Assert.Equal(50m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == first).Amount);
-        Assert.Equal(50m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == second).Amount);
+        Assert.Equal(38m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == first).Amount);
+        Assert.Equal(40m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == second).Amount);
+        Assert.Equal(22m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == stock).Amount);
+        Assert.Equal(0m, result.RecommendedScenario.DeviationAfter);
     }
 
     [Fact]

@@ -88,7 +88,10 @@ public sealed record AllocationReviewResolution(
     bool CompositionChangedAfterProjection,
     bool ReviewAccepted,
     string Outcome,
-    string? Warning);
+    string? Warning)
+{
+    public ContributionQualityCheck? QualityCheck { get; init; }
+}
 
 public static class AllocationReviewResolver
 {
@@ -96,13 +99,17 @@ public static class AllocationReviewResolver
         IReadOnlyList<CandidateAllocation> initialAllocations,
         AllocationReview review,
         decimal contributionAmount,
-        IReadOnlyList<ContributionCandidate> candidates)
+        IReadOnlyList<ContributionCandidate> candidates,
+        IReadOnlyList<CandidateAllocation>? reference = null)
     {
         if (string.Equals(review.Decision, "Confirm", StringComparison.OrdinalIgnoreCase))
         {
             if (review.Allocations.Count != 0)
                 return KeepInitial(initialAllocations, "A revisão confirmou a proposta com alocações indevidas; a proposta inicial válida foi preservada.");
-            return new(initialAllocations, false, true, "confirm", null);
+            var confirmation = ContributionQualityValidator.Evaluate(candidates, reference ?? initialAllocations, initialAllocations, review.Reason);
+            if (!confirmation.Accepted)
+                return KeepInitial(initialAllocations, confirmation.Explanation) with { QualityCheck = confirmation };
+            return new(initialAllocations, false, true, "confirm", null) { QualityCheck = confirmation };
         }
 
         if (!string.Equals(review.Decision, "Revise", StringComparison.OrdinalIgnoreCase))
@@ -114,8 +121,14 @@ public static class AllocationReviewResolver
                 new AllocationProposal("Allocate", review.Allocations, review.Reason, Array.Empty<string>(), "medium", review.Availability, review.Metadata),
                 contributionAmount,
                 candidates);
-            var changed = !Same(initialAllocations, revised);
-            return new(revised, changed, true, "revise", null);
+            var check = ContributionQualityValidator.Evaluate(candidates, initialAllocations, revised, review.Reason);
+            if (check.Accepted && reference is not null)
+                check = ContributionQualityValidator.Evaluate(candidates, reference, revised, review.Reason);
+            if (!check.Accepted)
+                return new(initialAllocations, false, false, "revise-inferior-kept-initial", check.Explanation) { QualityCheck = check };
+            if (string.IsNullOrWhiteSpace(review.Reason))
+                return KeepInitial(initialAllocations, "A revisão não explicou a mudança de composição.");
+            return new(revised, !Same(initialAllocations, revised), true, "revise", null) { QualityCheck = check };
         }
         catch (Exception exception)
         {

@@ -594,17 +594,21 @@ public sealed class DividendForecastTests
     public async Task Distinct_fii_notices_in_the_same_month_show_only_the_latest_notice()
     {
         await using var db = CreateDb();
-        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 100);
-        AddAnalyzedFiiNotice(db, asset, 0.50m, CurrentMonthDate(10), CurrentMonthDate(1), DateTimeOffset.UtcNow.AddDays(-2));
-        AddAnalyzedFiiNotice(db, asset, 0.75m, CurrentMonthDate(25), CurrentMonthDate(15), DateTimeOffset.UtcNow.AddDays(-1));
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 150);
+        var month = new DateOnly(2025, 8, 1);
+        var payment = new DateOnly(2025, 8, 25);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(month), 100));
+        AddAnalyzedFiiNotice(db, asset, 0.50m, new DateOnly(2025, 8, 10), month, LocalNoon(month));
+        var secondBaseDate = new DateOnly(2025, 8, 15);
+        AddAnalyzedFiiNotice(db, asset, 0.75m, payment, secondBaseDate, LocalNoon(secondBaseDate));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         var result = await new DividendForecastService(db, new MemoryStorage(""), new TextExtractor())
-            .GetAsync(portfolio.Id, TestContext.Current.CancellationToken);
+            .GetAsync(portfolio.Id, TestContext.Current.CancellationToken, month);
 
         Assert.Single(result!.Items);
         Assert.Equal(75m, result.EstimatedMonthlyAmount);
-        Assert.Equal(CurrentMonthDate(25), result.Items[0].PaymentDate);
+        Assert.Equal(payment, result.Items[0].PaymentDate);
         Assert.Equal("Aviso aos Cotistas", result.Items[0].Source);
     }
 
@@ -612,34 +616,40 @@ public sealed class DividendForecastTests
     public async Task Revised_fii_notice_replaces_the_earlier_notice_for_the_same_base_date()
     {
         await using var db = CreateDb();
-        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 100);
-        AddAnalyzedFiiNotice(db, asset, 0.80m, CurrentMonthDate(21), CurrentMonthDate(15), DateTimeOffset.UtcNow.AddDays(-2));
-        AddAnalyzedFiiNotice(db, asset, 1.00m, CurrentMonthDate(22), CurrentMonthDate(15), DateTimeOffset.UtcNow.AddDays(-1));
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 150);
+        var baseDate = new DateOnly(2025, 8, 15);
+        var payment = new DateOnly(2025, 8, 22);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(baseDate), 100));
+        AddAnalyzedFiiNotice(db, asset, 0.80m, payment.AddDays(-1), baseDate, LocalNoon(baseDate));
+        AddAnalyzedFiiNotice(db, asset, 1.00m, payment, baseDate, LocalNoon(baseDate.AddDays(3)));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         var result = await new DividendForecastService(db, new MemoryStorage(""), new TextExtractor())
-            .GetAsync(portfolio.Id, TestContext.Current.CancellationToken);
+            .GetAsync(portfolio.Id, TestContext.Current.CancellationToken, payment);
 
         Assert.Single(result!.Items);
         Assert.Equal(100m, result.EstimatedMonthlyAmount);
-        Assert.Equal(CurrentMonthDate(22), result.Items[0].PaymentDate);
+        Assert.Equal(payment, result.Items[0].PaymentDate);
     }
 
     [Fact]
     public async Task Official_fii_notice_takes_priority_over_analyzed_event()
     {
         await using var db = CreateDb();
-        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 100);
-        var payment = CurrentMonthDate(22);
-        AddDistribution(db, asset, $"R$ 0,80 por cota. Pagamento em {payment:dd/MM/yyyy}.", DateTimeOffset.UtcNow.AddDays(-2));
-        AddAnalyzedFiiNotice(db, asset, 1.00m, payment, CurrentMonthDate(15), DateTimeOffset.UtcNow.AddDays(-1));
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 150);
+        var baseDate = new DateOnly(2025, 8, 15);
+        var payment = new DateOnly(2025, 8, 22);
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(baseDate), 100));
+        AddAnalyzedFiiNotice(db, asset, 1.00m, payment, baseDate, LocalNoon(baseDate));
+        AddDistribution(db, asset, $"R$ 0,80 por cota. Pagamento em {payment:dd/MM/yyyy}.", LocalNoon(baseDate.AddDays(3)));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         var result = await new DividendForecastService(db, new MemoryStorage(""), new TextExtractor())
-            .GetAsync(portfolio.Id, TestContext.Current.CancellationToken);
+            .GetAsync(portfolio.Id, TestContext.Current.CancellationToken, payment);
 
         Assert.Single(result!.Items);
         Assert.Equal(100m, result.EstimatedMonthlyAmount);
+        Assert.Equal(payment, result.Items[0].PaymentDate);
         Assert.Equal("Aviso aos Cotistas", result.Items[0].Source);
     }
 

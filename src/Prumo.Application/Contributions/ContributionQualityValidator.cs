@@ -1,0 +1,86 @@
+using Prumo.Domain.Enums;
+
+namespace Prumo.Application.Contributions;
+
+public sealed record ContributionQualityCheck(bool Accepted, string Code, string Explanation,
+    decimal DeviationDifference, decimal LargestPositionDifference, IReadOnlyList<string> Warnings);
+
+/// <summary>Compare feasible compositions using local data only. Deltas are percentage points.</summary>
+public static class ContributionQualityValidator
+{
+    public const string Version = "local-composition-v1";
+    private const decimal MaterialGap = 2m;
+    private const decimal Noise = .01m;
+
+    public static ContributionQualityCheck Evaluate(IReadOnlyList<ContributionCandidate> candidates,
+        IReadOnlyList<CandidateAllocation> reference, IReadOnlyList<CandidateAllocation> proposed, string? rationale = null)
+    {
+        var byKey = candidates.ToDictionary(c => c.CandidateKey);
+        var warnings = new List<string>();
+        foreach (var item in proposed)
+        {
+            var c = byKey[item.Key];
+            if (c.UnitPrice is null && c.AssetType is AssetType.Stock or AssetType.Etf or AssetType.Fii)
+                warnings.Add($"{c.Ticker} sem preço local para conferir a quantidade.");
+            if (c.CandidateIntelligence?.Freshness?.ByMetric.Values.Contains(MetricApplicability.Stale) == true)
+                warnings.Add($"{c.Ticker} possui indicadores desatualizados.");
+            if (c.CandidateIntelligence?.MetricEvidence.Any(x => x.Status == MetricEvidenceResolutionStatus.Conflict) == true)
+                warnings.Add($"{c.Ticker} possui indicadores conflitantes.");
+        }
+        // An explicit decision to wait must not be converted into a purchase.
+        if (proposed.Count == 0 || reference.Count == 0)
+            return new(true, proposed.Count == 0 ? "no-action" : "no-reference", "Sem comparação entre compras.", 0, 0, warnings);
+
+        var baseline = CompositionProjectionEvaluator.Project(candidates, reference);
+        var proposal = CompositionProjectionEvaluator.Project(candidates, proposed);
+        var gap = proposal.Impact.ClassDeviationAfter - baseline.Impact.ClassDeviationAfter;
+        var largest = proposal.Impact.LargestPositionWeightAfter - baseline.Impact.LargestPositionWeightAfter;
+        ContributionQualityCheck Reject(string code, string reason) => new(false, code, reason, gap, largest, warnings);
+
+        if (gap > MaterialGap)
+            return Reject("class-deviation", $"O desvio agregado supera a referência em {gap:0.##} p.p.");
+        if (largest > MaterialGap && proposal.Impact.LargestPositionWeightAfter >= 20m && gap >= -Noise)
+            return Reject("concentration", $"A maior posição supera a referência em {largest:0.##} p.p. sem corrigir o desvio.");
+
+        if (rationale is not null)
+        {
+            // Only check explicit claims that can be contradicted by the projection.
+            var text = rationale.ToLowerInvariant();
+            if ((text.Contains("reduz o desvio") || text.Contains("diminui o desvio")) && proposal.Impact.ClassDeviationGain < -Noise
+                || (text.Contains("reduz o peso da maior posição") || text.Contains("dilui a maior posição")) && proposal.Impact.LargestPositionWeightGain < -Noise)
+                return Reject("contradictory-reason", "A justificativa afirma uma redução que contradiz a projeção da carteira.");
+        }
+
+        decimal Share(IReadOnlyList<CandidateAllocation> items, Func<ContributionCandidate, bool> matches) => items
+            .Where(a => matches(byKey[a.Key])).Sum(a => a.Amount) / items.Sum(a => a.Amount);
+        static bool Caution(ContributionCandidate c) => ContributionOptimizer.RadarRisk(c) > 0;
+        static bool Weak(ContributionCandidate c) => c.Identity.AssetId is Guid id
+            && ContributionOptimizer.CanUseIncome(c)
+            && CandidateFinancialEvaluator.Evaluate(id, c.AssetType, c.FinancialSnapshot).Quality
+                is { Category: "Weak", Freshness: FinancialEvidenceFreshness.Fresh };
+        var caution = Share(proposed, Caution) - Share(reference, Caution);
+        var weak = Share(proposed, Weak) - Share(reference, Weak);
+        var exposureGain = Improves(baseline.PortfolioAfter.Sector, proposal.PortfolioAfter.Sector)
+            || Improves(baseline.PortfolioAfter.Geography, proposal.PortfolioAfter.Geography)
+            || Improves(baseline.PortfolioAfter.Currency, proposal.PortfolioAfter.Currency);
+        var exposureLoss = Improves(proposal.PortfolioAfter.Sector, baseline.PortfolioAfter.Sector)
+            || Improves(proposal.PortfolioAfter.Geography, baseline.PortfolioAfter.Geography)
+            || Improves(proposal.PortfolioAfter.Currency, baseline.PortfolioAfter.Currency);
+        if (gap >= -Noise && largest >= -Noise && !exposureGain && caution >= 0 && weak >= 0
+            && (gap > Noise || largest > Noise || caution > 0 || weak > 0 || exposureLoss)
+            && proposed.Sum(x => x.Amount) <= reference.Sum(x => x.Amount))
+            return Reject("dominated", "A referência apresenta vantagem em equilíbrio, concentração, cautelas ou fundamentos sem perda nas demais dimensões comparáveis.");
+
+        return new(true, "accepted", "Composição aprovada na comparação local.", gap, largest, warnings);
+    }
+
+    private static bool Improves(PortfolioExposureDimensionSummary before, PortfolioExposureDimensionSummary after)
+        => before.Coverage == ExposureCoverage.Complete && after.Coverage == ExposureCoverage.Complete
+            && after.Buckets.Max(x => x.PortfolioPercentage) + Noise < before.Buckets.Max(x => x.PortfolioPercentage);
+}
+
+public sealed class ContributionQualityException(ContributionQualityCheck check)
+    : InvalidOperationException($"A IA propôs uma composição inferior. {check.Explanation}")
+{
+    public ContributionQualityCheck Check { get; } = check;
+}

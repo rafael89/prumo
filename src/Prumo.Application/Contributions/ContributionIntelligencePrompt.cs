@@ -9,8 +9,8 @@ public static class ContributionIntelligencePrompt
     // Kept for the legacy evaluation/selection contract. R5 has its own prompt
     // version so historical R4 traces remain comparable.
     public const string Version = "r4-contribution-v12";
-    public const string AllocationVersion = "r5-constrained-allocation-v8-event-window";
-    public const string AllocationReviewVersion = "r5-composition-review-v5-event-window";
+    public const string AllocationVersion = "r5-constrained-allocation-v9-local-composition";
+    public const string AllocationReviewVersion = "r5-composition-review-v6-local-composition";
 
     public static string BuildAllocationProposal(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy? investorPolicy = null, string? rejectionReason = null)
     {
@@ -42,7 +42,7 @@ public static class ContributionIntelligencePrompt
             candidate.CurrentWeight,
             candidate.CurrentClassWeight,
             candidate.TargetClassWeight,
-            candidate.ClassBudget,
+            candidate.ClassBudget, candidate.UnitPrice,
             candidate.HasPosition,
             candidate.IsEstablishingPosition,
             candidate.Sector,
@@ -149,6 +149,7 @@ public static class ContributionIntelligencePrompt
         }, JsonOptions);
         const string instructions = """
             Candidate Intelligence é somente evidência contextual. Informações ausentes, indisponíveis ou desatualizadas não são evidência positiva. Não produza recomendação, ranking ou BuyScore a partir delas.
+            Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Evite aumentar o desvio das classes e a maior posição em relação à referência calculada. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
             O contexto financeiro canônico é MetricEvidence. Available significa que existe evidência atual; Partial significa que a dimensão aplicável está incompleta; Unavailable significa que um dado aplicável não foi encontrado; Stale significa que a evidência aplicável está desatualizada; NotApplicable significa que a métrica não é pertinente a este tipo de ativo. Conflict significa que existem evidências divergentes: reduza a confiança nessa métrica, não resolva o conflito arbitrariamente e não trate a métrica como um fato único nem como prova de que o ativo é ruim. Mais documentos não tornam um ativo melhor. Valuation é evidência, não conclusão, e nenhuma métrica isolada determina uma alocação.
             FundOfFunds é uma estrutura de fundo, não um setor econômico. Não infira diversificação setorial a partir do rótulo FundOfFunds. Quando a exposição subjacente estiver Unavailable, trate seu efeito sobre a diversificação setorial como desconhecido, não como positivo ou negativo.
             Você é o componente de julgamento qualitativo de aportes do Prumo. Construa uma proposta de alocação, não escolha apenas um cenário pronto.
@@ -194,7 +195,7 @@ public static class ContributionIntelligencePrompt
                 candidate.CurrentWeight,
                 candidate.CurrentClassWeight,
                 candidate.TargetClassWeight,
-                candidate.ClassBudget,
+                candidate.ClassBudget, candidate.UnitPrice,
                 candidate.HasPosition,
                 candidate.IsEstablishingPosition,
                 candidate.Sector,
@@ -226,6 +227,7 @@ public static class ContributionIntelligencePrompt
         }, JsonOptions);
         const string instructions = """
             FundOfFunds é uma estrutura de fundo, não um setor econômico. Não infira diversificação setorial a partir do rótulo FundOfFunds. Quando a exposição subjacente estiver Unavailable, trate seu efeito sobre a diversificação setorial como desconhecido, não como positivo ou negativo.
+            Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Evite aumentar o desvio das classes e a maior posição em relação à referência calculada. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
             O contexto financeiro canônico é MetricEvidence. Available significa que existe evidência atual; Partial significa que a dimensão aplicável está incompleta; Unavailable significa que um dado aplicável não foi encontrado; Stale significa que a evidência aplicável está desatualizada; NotApplicable significa que a métrica não é pertinente a este tipo de ativo. Conflict significa que existem evidências divergentes: reduza a confiança nessa métrica, não resolva o conflito arbitrariamente e não trate a métrica como um fato único nem como prova de que o ativo é ruim. Mais documentos não tornam um ativo melhor. Valuation é evidência, não conclusão, e nenhuma métrica isolada determina uma alocação.
             Você revisa uma proposta R5 já validada pelo backend. A proposta original, o estado antes/depois e os impactos foram calculados deterministicamente para a composição inteira. Eventos e assessments podem ter sido limitados; os contadores informam quando há contexto omitido, que não deve ser interpretado como ausência de risco.
 
@@ -271,7 +273,7 @@ public static class ContributionIntelligencePrompt
             currentWeight = candidate.CurrentWeight,
             currentClassWeight = candidate.CurrentClassWeight,
             targetClassWeight = candidate.TargetClassWeight,
-            classBudget = candidate.ClassBudget,
+            classBudget = candidate.ClassBudget, candidate.UnitPrice,
             hasBlock = candidate.HasBlock,
             hasPosition = candidate.HasPosition,
             isEstablishingPosition = candidate.IsEstablishingPosition,
@@ -395,7 +397,7 @@ public static class ContributionIntelligencePrompt
             candidate.CurrentWeight,
             candidate.CurrentClassWeight,
             candidate.TargetClassWeight,
-            candidate.ClassBudget,
+            candidate.ClassBudget, candidate.UnitPrice,
             candidate.HasBlock,
             candidate.HasPosition,
             candidate.DecisionScore,

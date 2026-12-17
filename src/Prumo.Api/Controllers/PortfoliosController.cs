@@ -275,6 +275,7 @@ public sealed class PortfoliosController : ControllerBase
                 : CreateDashboardDocument(analysis);
             return news with
             {
+                OccurredAt = analysis.Document!.PublishedAt,
                 EventSummary = headline ?? (news.HasRadarAssessment ? news.EventSummary : eventSummary ?? analysis.Summary),
                 IsDistributionNotice = FiiDistributionNoticeParser.IsNotice(analysis.Document?.SourceCategory, analysis.Document?.SourceType)
             };

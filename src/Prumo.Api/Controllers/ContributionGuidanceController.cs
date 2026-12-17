@@ -17,12 +17,12 @@ namespace Prumo.Api.Controllers;
 public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioAssessmentCurrentService current, TransactionReconciliationService? canonical = null, AssetMetadataCatalogSyncService? assetMetadataCatalog = null, ContributionContextBuilder? contextBuilder = null) : ControllerBase
 {
     private static readonly JsonSerializerOptions PersistedJson = new() { PropertyNameCaseInsensitive = true };
-    private const string ContributionEngineVersion = "R4-9.2";
+    private const string ContributionEngineVersion = ContributionQualityValidator.Version;
 
     [HttpPost]
     public async Task<ActionResult<object>> Generate(Guid portfolioId, ContributionRequest request, CancellationToken ct)
     {
-        if (request.Amount <= 0) return BadRequest("O valor do aporte deve ser positivo.");
+        if (decimal.Round(request.Amount, 2) <= 0) return BadRequest("O valor do aporte deve ser positivo.");
 
         var portfolio = await db.Portfolios.WithContributionFinancials(db)
             .SingleOrDefaultAsync(x => x.Id == portfolioId, ct);
@@ -230,6 +230,11 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             {
                 generatedAt = item.GeneratedAt,
                 engineVersion = item.EngineVersion,
+                optimizerVersion = ExtractMetadataString(item.MetadataJson, "optimizerVersion"),
+                evaluatedCompositions = ExtractMetadataInt(item.MetadataJson, "evaluatedCompositions"),
+                qualityCheck = ExtractQualityCheck(item.MetadataJson, "qualityCheck"),
+                reviewQualityCheck = ExtractQualityCheck(item.MetadataJson, "reviewQualityCheck"),
+                rejectedQualityCheck = ExtractQualityCheck(item.MetadataJson, "rejectedQualityCheck"),
                 decisionEngineVersion = ExtractMetadataString(item.MetadataJson, "engineVersion") ?? item.EngineVersion,
                 baselineEngineVersion = item.EngineVersion,
                 provider = item.Provider,
@@ -450,6 +455,16 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         return allocationEvidenceCount;
     }
 
+    private static ContributionQualityCheck? ExtractQualityCheck(string json, string property)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty(property, out var check) ? check.Deserialize<ContributionQualityCheck>(PersistedJson) : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     private static string? ExtractFallbackReason(string json)
     {
         try
@@ -471,6 +486,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 "ai-quota-exceeded" => "O limite de cota da IA foi atingido.",
                 "ai-timeout" => "A IA não respondeu dentro do prazo.",
                 "ai-invalid-scenario" => "A IA respondeu, mas o cenário não passou nas regras de segurança do Prumo.",
+                "ai-inferior-allocation" => "A proposta da IA ficou abaixo da alternativa local na comparação de qualidade.",
                 "ai-invalid-allocation" => "A IA respondeu, mas a distribuição não passou nas regras de segurança do Prumo.",
                 "ai-unavailable" => "A IA não respondeu corretamente.",
                 "deterministic-partial-allocation" => "A IA foi consultada, mas não havia um cenário completo que respeitasse os limites das classes; foi usada a distribuição parcial segura.",
