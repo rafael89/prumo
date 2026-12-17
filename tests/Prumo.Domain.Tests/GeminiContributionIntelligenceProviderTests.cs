@@ -70,6 +70,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
         {
             ApiKey = "test-key",
             Model = "gemini-3.5-flash-lite",
+            ContributionModel = "gemini-4-hydrogen",
             FallbackModel = "gemini-3.1-flash-lite"
         });
         var time = new ImmediateTimeProvider();
@@ -78,10 +79,10 @@ public sealed class GeminiContributionIntelligenceProviderTests
         var result = await provider.ProposeAllocationAsync(Guid.NewGuid(), 100m, Array.Empty<ContributionCandidate>(), Array.Empty<ContributionScenarioOption>(), ct: TestContext.Current.CancellationToken);
 
         Assert.Equal("gemini-3.1-flash-lite", result.Metadata.Model);
-        Assert.Equal("gemini-3.5-flash-lite", result.Metadata.ConfiguredModel);
+        Assert.Equal("gemini-4-hydrogen", result.Metadata.ConfiguredModel);
         Assert.Equal("gemini-3.1-flash-lite", result.Metadata.FallbackModel);
         Assert.True(result.Metadata.UsedFallback);
-        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", httpHandler.Requests[0].RequestUri!.ToString());
+        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent", httpHandler.Requests[0].RequestUri!.ToString());
         Assert.Equal(4, httpHandler.Requests.Count);
         Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent", httpHandler.Requests[3].RequestUri!.ToString());
         Assert.Equal(Enumerable.Repeat(TimeSpan.FromSeconds(15), 2), time.Delays);
@@ -89,8 +90,10 @@ public sealed class GeminiContributionIntelligenceProviderTests
         Assert.Equal("medium", body.RootElement.GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
     }
 
-    [Fact]
-    public async Task Review_uses_contribution_model_and_thinking_medium()
+    [Theory]
+    [InlineData("gemini-4-hydrogen", "gemini-4-hydrogen")]
+    [InlineData("  ", "gemini-3.5-flash-lite")]
+    public async Task Review_uses_contribution_model_and_thinking_medium(string configured, string expected)
     {
         using var httpHandler = new SequenceHandler(new Response(HttpStatusCode.OK, GeminiResponse("{\"decision\":\"Confirm\",\"allocations\":[],\"reason\":\"ok\",\"considerations\":[]}")));
         using var http = new HttpClient(httpHandler);
@@ -98,13 +101,14 @@ public sealed class GeminiContributionIntelligenceProviderTests
         {
             ApiKey = "test-key",
             Model = "gemini-3.5-flash-lite",
+            ContributionModel = configured,
             FallbackModel = "gemini-3.1-flash-lite"
         });
         var provider = new GeminiContributionIntelligenceProvider(http, settings, new ImmediateRateLimiter());
 
         await provider.ReviewAllocationAsync(Guid.NewGuid(), 100m, Array.Empty<ContributionCandidate>(), Array.Empty<ContributionScenarioOption>(), InvestorPolicy.Current, CompositionProjectionEvaluator.Project(Array.Empty<ContributionCandidate>(), Array.Empty<CandidateAllocation>()), TestContext.Current.CancellationToken);
 
-        Assert.Contains("gemini-3.5-flash-lite", httpHandler.Requests[0].RequestUri!.ToString());
+        Assert.Contains(expected, httpHandler.Requests[0].RequestUri!.ToString());
         using var body = JsonDocument.Parse(httpHandler.Bodies[0]);
         Assert.Equal("medium", body.RootElement.GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
     }

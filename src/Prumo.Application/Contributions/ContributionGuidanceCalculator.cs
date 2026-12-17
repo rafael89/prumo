@@ -71,8 +71,10 @@ public sealed class ContributionGuidanceCalculator
         {
             if (!required) return amount;
             var gap = total * d.TargetPercentage / 100 - positions.Where(x => x.AssetClass == d.AssetClass).Sum(x => x.CurrentValue);
+            // Even above target, a class can compete for its strategic share of new money.
+            var strategicShare = amount * d.TargetPercentage / 100;
             // Round ceilings up individually. The optimizer reconciles the final cent across classes.
-            return Math.Clamp(decimal.Ceiling(gap * 100) / 100, 0, amount);
+            return Math.Clamp(decimal.Ceiling(Math.Max(gap, strategicShare) * 100) / 100, 0, amount);
         });
     }
 

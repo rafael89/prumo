@@ -4,7 +4,7 @@ using Prumo.Domain.Enums;
 namespace Prumo.Application.Contributions;
 
 /// <summary>
-/// First minimize squared class gaps under independent ceilings. Then compare a bounded
+/// Compare gap correction with a diversified alternative using a bounded
 /// set of baskets per class. The search is deterministic, not an exhaustive lot solver.
 /// </summary>
 internal static class ContributionOptimizer
@@ -52,65 +52,86 @@ internal static class ContributionOptimizer
             .Select(g => new
             {
                 Eligible = g.Where(x => !x.HasBlock && x.ClassBudget > 0 && (x.UnitPrice ?? .01m) <= Math.Min(amount, x.ClassBudget)).ToArray(),
+                Share = amount * g.First().TargetClassWeight / 100,
                 Desired = (total + amount) * g.First().TargetClassWeight / 100 - g.Sum(x => x.CurrentValue),
                 Ceiling = decimal.Floor(Math.Min(amount, g.First().ClassBudget) * 100) / 100
             })
-            .Where(x => x.Eligible.Length > 0 && x.Ceiling > 0 && x.Desired > 0)
+            .Where(x => x.Eligible.Length > 0 && x.Ceiling > 0 && x.Share > 0)
             .ToArray();
-        var budgets = Distribute(amount, classes.Select(x => new Limit(x.Desired, x.Ceiling)).ToArray());
-        // With small contributions an ideal fractional class share can be below
-        // every available unit. Transfer only unusable shares, within the ceilings.
-        var spare = 0m;
-        for (var i = 0; i < classes.Length; i++)
-        {
-            var cheapest = classes[i].Eligible.Min(x => x.UnitPrice ?? .01m);
-            if (budgets[i] >= cheapest) continue;
-            spare += budgets[i];
-            budgets[i] = 0;
-        }
-        foreach (var i in Enumerable.Range(0, classes.Length).OrderByDescending(i => classes[i].Desired - budgets[i]))
-        {
-            if (spare == 0) break;
-            var extra = Math.Min(spare, classes[i].Ceiling - budgets[i]);
-            if (budgets[i] + extra < classes[i].Eligible.Min(x => x.UnitPrice ?? .01m)) continue;
-            budgets[i] += extra;
-            spare -= extra;
-        }
+        var correction = Distribute(amount, classes.Select(x => new Limit(x.Desired,
+            Math.Clamp(decimal.Ceiling(x.Desired * 100) / 100, 0, x.Ceiling))).ToArray());
         var evaluations = financial.ToDictionary(x => x.AssetId);
         var exposure = PortfolioExposureAggregator.Aggregate(candidates);
         var byKey = candidates.ToDictionary(x => x.CandidateKey);
         var held = candidates.Where(x => x.CurrentValue > 0).ToArray();
         var evaluated = 0;
-        Plan[] beam = [new([], 0)];
-        var intended = 0m;
-        for (var i = 0; i < classes.Length; i++)
+        var plans = Search(correction.ToArray());
+        if (correction.Contains(0m) && correction.Sum() > 0)
         {
-            var budget = budgets[i];
-            if (budget <= 0) continue;
-            var shortlist = classes[i].Eligible.Where(x => (x.UnitPrice ?? .01m) <= budget)
-                .OrderBy(RadarRisk).ThenByDescending(x => x.DecisionScore + (x.CandidateIntelligence?.History?.Adjustment ?? 0))
-                .ThenByDescending(x => policy.PreferExistingPositionsWhenEquivalent && x.HasPosition)
-                .ThenBy(x => x.CurrentValue).ThenBy(x => x.Ticker, StringComparer.Ordinal)
-                .ThenBy(x => x.CandidateKey.Value, StringComparer.Ordinal).Take(ShortlistSize).ToArray();
-            if (shortlist.Length == 0) continue;
-            intended += budget;
-            var baskets = Baskets(shortlist, budget, total, amount)
-                .DistinctBy(items => string.Join("|", items.Select(a => $"{a.Key.Value}={a.Amount:F2}"))).ToArray();
-            var expanded = new List<Plan>();
-            foreach (var prior in beam)
-            foreach (var basket in baskets)
-            {
-                CandidateAllocation[] items = [..prior.Allocations, ..basket];
-                var cost = Cost(items, byKey, evaluations, exposure, held, total + amount, policy);
-                // A cent left over must not outweigh a material increase in concentration.
-                var unspentShare = (intended - items.Sum(x => x.Amount)) / intended;
-                expanded.Add(new(items, cost + 100m * unspentShare));
-                evaluated++;
-            }
-            if (expanded.Count > 0)
-                beam = expanded.OrderBy(x => x.Cost).ThenByDescending(x => x.Allocations.Sum(a => a.Amount)).ThenBy(x => x.Allocations.Count).Take(BeamWidth).ToArray();
+            // Compare a midpoint between correction and strategic weights. Keep
+            // the same investable total so blocked needs don't fund other classes.
+            var mixed = Distribute(correction.Sum(), classes.Select((x, i) =>
+                new Limit((correction[i] + x.Share) / 2, x.Ceiling)).ToArray());
+            if (!mixed.SequenceEqual(correction))
+                plans = plans.Concat(Search(mixed)).DistinctBy(p => string.Join("|", p.Allocations
+                    .Select(a => $"{a.Key.Value}={a.Amount:F2}")))
+                    .OrderBy(p => p.Cost + ContributionProjectionEvaluator.AggregateClassDeviation(candidates, p.Allocations))
+                    .Take(BeamWidth).ToArray();
         }
-        return new(beam.Where(x => x.Allocations.Count > 0).ToArray(), evaluated);
+        return new(plans, evaluated);
+
+        Plan[] Search(decimal[] budgets)
+        {
+            var ceilings = classes.Select((x, i) => budgets[i] > 0 ? x.Ceiling : 0m).ToArray();
+            // With small contributions an ideal fractional class share can be below
+            // every available unit. Transfer only unusable shares, within the ceilings.
+            var spare = 0m;
+            for (var i = 0; i < classes.Length; i++)
+            {
+                var cheapest = classes[i].Eligible.Min(x => x.UnitPrice ?? .01m);
+                if (budgets[i] >= cheapest) continue;
+                spare += budgets[i];
+                budgets[i] = 0;
+            }
+            foreach (var i in Enumerable.Range(0, classes.Length).OrderByDescending(i => classes[i].Desired - budgets[i]))
+            {
+                if (spare == 0) break;
+                var extra = Math.Min(spare, ceilings[i] - budgets[i]);
+                if (budgets[i] + extra < classes[i].Eligible.Min(x => x.UnitPrice ?? .01m)) continue;
+                budgets[i] += extra;
+                spare -= extra;
+            }
+            Plan[] beam = [new([], 0)];
+            var intended = 0m;
+            for (var i = 0; i < classes.Length; i++)
+            {
+                var budget = budgets[i];
+                if (budget <= 0) continue;
+                var shortlist = classes[i].Eligible.Where(x => (x.UnitPrice ?? .01m) <= budget)
+                    .OrderBy(RadarRisk).ThenByDescending(x => x.DecisionScore + (x.CandidateIntelligence?.History?.Adjustment ?? 0))
+                    .ThenByDescending(x => policy.PreferExistingPositionsWhenEquivalent && x.HasPosition)
+                    .ThenBy(x => x.CurrentValue).ThenBy(x => x.Ticker, StringComparer.Ordinal)
+                    .ThenBy(x => x.CandidateKey.Value, StringComparer.Ordinal).Take(ShortlistSize).ToArray();
+                if (shortlist.Length == 0) continue;
+                intended += budget;
+                var baskets = Baskets(shortlist, budget, total, amount)
+                    .DistinctBy(items => string.Join("|", items.Select(a => $"{a.Key.Value}={a.Amount:F2}"))).ToArray();
+                var expanded = new List<Plan>();
+                foreach (var prior in beam)
+                foreach (var basket in baskets)
+                {
+                    CandidateAllocation[] items = [..prior.Allocations, ..basket];
+                    var cost = Cost(items, byKey, evaluations, exposure, held, total + amount, policy);
+                    // A cent left over must not outweigh a material increase in concentration.
+                    var unspentShare = (intended - items.Sum(x => x.Amount)) / intended;
+                    expanded.Add(new(items, cost + 100m * unspentShare));
+                    evaluated++;
+                }
+                if (expanded.Count > 0)
+                    beam = expanded.OrderBy(x => x.Cost).ThenByDescending(x => x.Allocations.Sum(a => a.Amount)).ThenBy(x => x.Allocations.Count).Take(BeamWidth).ToArray();
+            }
+            return beam.Where(x => x.Allocations.Count > 0).ToArray();
+        }
     }
 
     private static IEnumerable<CandidateAllocation[]> Baskets(ContributionCandidate[] assets, decimal budget, decimal total, decimal amount)

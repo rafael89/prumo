@@ -8,7 +8,7 @@ public sealed record ContributionQualityCheck(bool Accepted, string Code, string
 /// <summary>Compare feasible compositions using local data only. Deltas are percentage points.</summary>
 public static class ContributionQualityValidator
 {
-    public const string Version = "local-composition-v2";
+    public const string Version = "local-composition-v3";
     private const decimal MaterialGap = 2m;
     private const decimal Noise = .01m;
 
@@ -39,7 +39,10 @@ public static class ContributionQualityValidator
         var largest = proposal.Impact.LargestPositionWeightAfter - baseline.Impact.LargestPositionWeightAfter;
         ContributionQualityCheck Reject(string code, string reason) => new(false, code, reason, gap, largest, warnings);
 
-        if (gap > MaterialGap)
+        // Shifting one point from the largest holding can move two absolute
+        // class gaps. Credit that trade only if the portfolio still rebalances.
+        var concentrationCredit = proposal.Impact.ClassDeviationGain > Noise ? 2 * Math.Max(0, -largest) : 0;
+        if (gap > MaterialGap + concentrationCredit)
             return Reject("class-deviation", $"O desvio agregado supera a referência em {gap:0.##} p.p.");
         if (largest > MaterialGap && proposal.Impact.LargestPositionWeightAfter >= 20m && gap >= -Noise)
             return Reject("concentration", $"A maior posição supera a referência em {largest:0.##} p.p. sem corrigir o desvio.");

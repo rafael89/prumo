@@ -1,4 +1,3 @@
-import { ContributionInsights, type ContributionInsightsData } from '../components/ContributionInsights'
 import { ContributionContext } from '../components/ContributionContext'
 import { translateContributionContext } from '../utils/contributionContext'
 import { LoadingState } from '../components/LoadingState'
@@ -17,15 +16,46 @@ type AvoidedCandidate = { assetId: string; ticker: string; assetClass: number; r
 type AnalysisTrace = { evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
 type ClassAllocation = { assetClass: number; amount: number; reason: string }
 type DecisionNeed = { type: string; dimension: string; key?: string | null; severity: number; confidence: string; coverage: string; reasons: string[] }
-type FinancialEvaluation = { assetId: string; quality: { category: string; freshness: string; signals: string[]; concerns: string[] }; valuation: { assessment: string; metrics: { metric: string; value: number }[] } }
-type Decision = { decisionType: 'ReinforceExisting' | 'AddNewAsset' | 'SplitContribution' | 'NoAction'; primaryNeed?: { assetClass: string; gapPercentagePoints: number } | null; recommendedScenario?: { deviationBefore: number; deviationAfter: number; allocations?: { assetId: string }[] } | null; decisionEvidence?: { primaryNeed: string; decisiveFactor: string; concentrationEffect: string; qualityContext: string; valuationContext: string } | null; secondaryNeeds?: DecisionNeed[]; financialEvaluations?: FinancialEvaluation[]; missingData: string[]; reasons: string[] }
-type Guidance = ContributionInsightsData & { guidanceId: string; requestedAmount: number; allocations: Allocation[]; classAllocations?: ClassAllocation[]; avoidedCandidates?: AvoidedCandidate[]; allocatedAmount: number; unallocatedAmount: number; reasons: string[]; evidence?: string[]; analysis?: AnalysisTrace; intelligenceAvailability?: string; jobStatus?: string; decision?: Decision | null }
+type Decision = { decisionType: 'ReinforceExisting' | 'AddNewAsset' | 'SplitContribution' | 'NoAction'; primaryNeed?: { assetClass: string; gapPercentagePoints: number } | null; recommendedScenario?: { deviationBefore: number; deviationAfter: number; allocations?: { assetId: string }[] } | null; decisionEvidence?: { primaryNeed: string; decisiveFactor: string; concentrationEffect: string; qualityContext: string; valuationContext: string } | null; secondaryNeeds?: DecisionNeed[]; missingData: string[]; reasons: string[] }
+type Guidance = { guidanceId: string; requestedAmount: number; allocations: Allocation[]; classAllocations?: ClassAllocation[]; avoidedCandidates?: AvoidedCandidate[]; allocatedAmount: number; unallocatedAmount: number; reasons: string[]; evidence?: string[]; analysis?: AnalysisTrace; intelligenceAvailability?: string; jobStatus?: string; decision?: Decision | null }
 type Position = { id: string }
 
 const money = (value: number, hidden: boolean) => hidden ? 'R$ ••••••' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value)
 const parse = parseDecimalInput
 const classLabels: Record<number, string> = { 0: 'Ações', 1: 'FIIs', 2: 'Renda fixa', 3: 'ETF', 4: 'Outros' }
 const primaryNeedClassLabels: Record<string, string> = { BrazilianStock: 'Ações', Fii: 'FIIs', FixedIncome: 'Renda fixa', International: 'Internacional', Other: 'Outros' }
+
+const points = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+
+function Recommendation({ decision }: { decision: Decision }) {
+  const { decisionType, primaryNeed, recommendedScenario, secondaryNeeds, missingData, reasons } = decision
+  const noAction = decisionType === 'NoAction'
+  const title = {
+    ReinforceExisting: 'Reforçar posição existente',
+    AddNewAsset: 'Abrir nova posição',
+    SplitContribution: 'Dividir o aporte',
+    NoAction: 'Nenhum cenário elegível',
+  }[decisionType]
+
+  return (
+    <section className={`mb-5 rounded-xl border-l-4 bg-slate-50 px-4 py-3 ${noAction ? 'border-slate-400' : 'border-emerald-500'}`}>
+      <p className={`text-xs font-bold uppercase tracking-[.14em] ${noAction ? 'text-slate-600' : 'text-emerald-700'}`}>
+        {noAction ? 'Resultado da análise' : 'Recomendação'}
+      </p>
+      <h2 className="mt-1 text-lg font-semibold text-slate-900">{title}</h2>
+      {primaryNeed && <p className="mt-1 text-sm text-slate-600">
+        {primaryNeedClassLabels[primaryNeed.assetClass] ?? primaryNeed.assetClass}
+        {' · '}<strong className="font-semibold text-slate-800">{points.format(primaryNeed.gapPercentagePoints)} p.p.</strong> abaixo da meta
+      </p>}
+      <div className="space-y-1 text-xs leading-5 text-slate-600">
+        {recommendedScenario && <p>Desvio da carteira de {points.format(recommendedScenario.deviationBefore)} para {points.format(recommendedScenario.deviationAfter)} p.p.</p>}
+        {secondaryNeeds?.slice(0, 2).map(need => <p key={`${need.type}-${need.key}`}>{need.reasons[0]}</p>)}
+        {missingData[0] && <p>{missingData[0]}</p>}
+        {reasons[0] && <p>{reasons[0]}</p>}
+      </div>
+    </section>
+  )
+}
 
 function CopyCriteriaJsonButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false)
@@ -120,7 +150,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
         </div>
 
         <div className="min-w-0">{completed ? <>
-          {completed.decision && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4"><p className="text-xs font-bold uppercase tracking-[.14em] text-amber-700">{completed.decision.decisionType === 'NoAction' ? 'Resultado da análise' : 'Recomendação'}</p><h2 className="mt-1 text-lg font-semibold">{{ ReinforceExisting: 'Reforçar posição existente', AddNewAsset: 'Abrir nova posição', SplitContribution: 'Dividir o aporte', NoAction: 'Nenhum cenário elegível' }[completed.decision.decisionType]}</h2>{completed.decision.primaryNeed && <p className="mt-2 text-sm text-amber-950"><strong>Necessidade principal:</strong> a classe {primaryNeedClassLabels[completed.decision.primaryNeed.assetClass] ?? completed.decision.primaryNeed.assetClass} está {completed.decision.primaryNeed.gapPercentagePoints.toFixed(1)} p.p. abaixo da meta.</p>}{completed.decision.recommendedScenario && <p className="mt-2 text-xs text-amber-900">Desvio da carteira: {completed.decision.recommendedScenario.deviationBefore.toFixed(1)} → {completed.decision.recommendedScenario.deviationAfter.toFixed(1)} p.p.</p>}{completed.decision.secondaryNeeds?.slice(0, 2).map(need => <p key={`${need.type}-${need.key}`} className="mt-2 text-xs text-amber-900">Sinal estrutural: {need.reasons[0]}</p>)}{completed.decision.financialEvaluations?.find(item => completed.decision?.recommendedScenario?.allocations?.some(allocation => allocation.assetId === item.assetId) && (item.quality.signals.length || item.quality.concerns.length)) && <p className="mt-2 text-xs text-amber-900">Evidência financeira disponível para o cenário recomendado.</p>}{completed.decision.missingData.slice(0, 1).map(reason => <p key={reason} className="mt-2 text-xs text-slate-600">{reason}</p>)}{completed.decision.reasons.slice(0, 1).map(reason => <p key={reason} className="mt-2 text-xs text-slate-600">{reason}</p>)}</div>}
+          {completed.decision && <Recommendation decision={completed.decision} />}
           <div className="flex justify-between"><div><p className="text-xs font-semibold uppercase tracking-[.14em] text-slate-500">Alocação calculada</p><h2 className="mt-1 text-lg font-semibold">Cenário de distribuição</h2><p className="mt-1 max-w-xl text-xs leading-5 text-slate-500">O cálculo considera necessidade da classe, peso atual, diversificação, concentração e aportes recentes. Altere o valor acima para simular outro cenário.</p></div><strong>{money(completed.allocatedAmount, privacyHidden)}</strong></div>
           <div className="mt-4 space-y-4">{completed.classAllocations?.map(item => <div key={`class-${item.assetClass}`} className="rounded-xl border border-dashed border-amber-300 p-3">
             <div className="flex justify-between text-sm"><strong>{classLabels[item.assetClass] ?? 'Classe de ativos'}</strong><span>{money(item.amount, privacyHidden)}</span></div>
@@ -148,7 +178,6 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
             : <div className="mt-4 space-y-3 text-sm text-slate-600"><p className={`flex gap-3 font-semibold ${isFallback ? 'text-amber-700' : 'text-emerald-700'}`}><FontAwesomeIcon icon={isFallback ? faTriangleExclamation : faCircleCheck} className="mt-1" /><span>{contextMessage}</span></p><ContributionContext reasons={(completed?.reasons ?? []).map(displayReason)} />{completed?.avoidedCandidates?.length ? <details className="border-t border-slate-100 pt-3"><summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-semibold uppercase tracking-[.14em] text-slate-500"><FontAwesomeIcon icon={faCircleInfo} />Alternativas consideradas</summary><div className="mt-3 space-y-2 text-xs">{completed.avoidedCandidates.slice(0, 3).map(candidate => <p key={candidate.assetId}><strong>{candidate.ticker}:</strong> {displayReason(translateContributionContext(candidate.reason))}</p>)}</div></details> : null}</div>}
         </div>
       </div>
-      {completed && <ContributionInsights data={completed} hidden={privacyHidden} />}
       {completed?.analysis && <details className="mt-6 border-t border-slate-100 pt-4 text-xs text-slate-500"><summary className="cursor-pointer font-semibold text-slate-600">Dados e critérios usados nesta análise</summary><div className="mt-3 grid gap-2 sm:grid-cols-2">{completed.analysis.evaluatedCompositions ? <span>Composições avaliadas pelo motor local: {completed.analysis.evaluatedCompositions}</span> : null}<span>Gerado em: {completed.analysis.generatedAt ? new Date(completed.analysis.generatedAt).toLocaleString('pt-BR') : 'não informado'}</span><span>Decisor: {completed.analysis.decisionEngineVersion ?? completed.analysis.engineVersion ?? 'não informado'}</span><span>Motor-base: {completed.analysis.baselineEngineVersion ?? completed.analysis.engineVersion ?? 'não informado'}</span><span>Provedor/modelo: {[completed.analysis.provider, completed.analysis.model].filter(Boolean).join(' · ') || 'não informado'}</span><span>Política: {completed.analysis.policyVersion ?? 'não informado'}</span><span>Versões dos assessments: {completed.analysis.assessmentVersions?.join(', ') || 'não informado'}</span></div><p className="mt-3 leading-5">O resultado é um cenário calculado com os dados disponíveis no momento. Confira os documentos e informações oficiais antes de decidir.</p>{!privacyHidden && completed.analysis.criteriaJson && <details className="relative mt-4 rounded-xl border border-slate-200 bg-slate-950/95 p-3 text-slate-200"><summary className="cursor-pointer pr-28 font-semibold text-slate-100">Exibir critérios utilizados</summary><CopyCriteriaJsonButton value={completed.analysis.criteriaJson} /><pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap wrap-break-word text-[11px] leading-5">{translatedCriteriaJson(completed.analysis.criteriaJson)}</pre></details>}</details>}
       <p role="note" className="mt-6 border-t border-slate-100 pt-4 text-xs leading-5 text-slate-500">As informações apresentadas pelo Prumo têm caráter exclusivamente informativo e educacional. Os cenários calculados não constituem recomendação ou aconselhamento financeiro. Considere seus objetivos e perfil de risco e valide as informações antes de investir. Você é responsável pela decisão final.</p>
     </div>

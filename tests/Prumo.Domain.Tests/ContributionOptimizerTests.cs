@@ -46,6 +46,19 @@ public sealed class ContributionOptimizerTests
     }
 
     [Fact]
+    public void Review_allows_less_gap_correction_when_it_reduces_concentration()
+    {
+        var stock = Candidate("AAA3", AssetClass.BrazilianStock, 4000, 50);
+        var a = Candidate("BBB11", AssetClass.Fii, 3000, 50) with { CurrentClassWeight = 60 };
+        var b = Candidate("CCC11", AssetClass.Fii, 3000, 50) with { CurrentClassWeight = 60 };
+        var check = ContributionQualityValidator.Evaluate([stock, a, b],
+            [new(stock.Identity, 2000)], [new(stock.Identity, 1500), new(a.Identity, 500)]);
+        Assert.True(check.DeviationDifference > 2);
+        Assert.True(check.LargestPositionDifference < 0);
+        Assert.True(check.Accepted);
+    }
+
+    [Fact]
     public void Budget_valid_but_inferior_revision_cannot_replace_the_balanced_plan()
     {
         var candidates = Balanced();

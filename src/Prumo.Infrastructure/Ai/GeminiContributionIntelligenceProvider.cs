@@ -24,7 +24,9 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
         http.Timeout = TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds));
     }
 
-    private string ContributionModel => settings.Model;
+    private string ContributionModel => string.IsNullOrWhiteSpace(settings.ContributionModel)
+        ? settings.Model
+        : settings.ContributionModel.Trim();
     private string ContributionFallbackModel => settings.FallbackModel;
 
     private object CreateReasoningGenerationConfig(object schema) => new

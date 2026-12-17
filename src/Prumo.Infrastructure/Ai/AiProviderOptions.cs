@@ -6,6 +6,7 @@ public sealed class AiProviderOptions
     public string Endpoint { get; set; } = string.Empty;
     public string ApiKey { get; set; } = string.Empty;
     public string Model { get; set; } = string.Empty;
+    public string ContributionModel { get; set; } = string.Empty;
     public string FallbackModel { get; set; } = string.Empty;
     public int TimeoutSeconds { get; set; } = 60;
     public AiRateLimitOptions RateLimit { get; set; } = new();

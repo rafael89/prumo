@@ -138,6 +138,7 @@ Você precisa de [Docker com Compose](https://docs.docker.com/compose/install/).
          AI__ApiKey: ${AI_API_KEY:-${GEMINI_API_KEY:-}}
          AI__Endpoint: ${AI_ENDPOINT:-}
          AI__Model: ${AI_MODEL:-gemini-3.5-flash-lite}
+         AI__ContributionModel: ${AI_CONTRIBUTION_MODEL:-}
          AI__FallbackModel: ${AI_FALLBACK_MODEL:-gemini-3.1-flash-lite}
          Discord__WebhookUrl: ${DISCORD_WEBHOOK_URL:-}
        volumes:
@@ -185,7 +186,8 @@ As opções mais comuns estão no [.env.example](.env.example):
 | `POSTGRES_PASSWORD` | Senha do banco de dados. Altere antes de iniciar. |
 | `AI_PROVIDER` | `None` (padrão), `Gemini`, `OpenAI` ou `Http`. |
 | `AI_API_KEY` | Chave do provedor. `GEMINI_API_KEY` também é aceita como alternativa. |
-| `AI_MODEL` | Modelo usado nas análises. |
+| `AI_MODEL` | Modelo padrão para documentos e demais análises. |
+| `AI_CONTRIBUTION_MODEL` | Modelo Gemini exclusivo para aportes, incluindo proposta e revisão. Se ausente ou vazio, usa `AI_MODEL`. |
 | `AI_FALLBACK_MODEL` | Modelo alternativo, quando aplicável ao provedor. |
 | `AI_ENDPOINT` | URL HTTP(S) do provedor `Http`. |
 | `DISCORD_WEBHOOK_URL` | Webhook opcional para notificações de logs. |
