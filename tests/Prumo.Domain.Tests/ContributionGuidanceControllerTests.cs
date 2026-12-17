@@ -324,6 +324,108 @@ public sealed class ContributionGuidanceControllerTests
         return new PrumoDbContext(options);
     }
 
+    [Fact]
+    public async Task Fii_history_respects_official_restatements_including_missing_revised_values()
+    {
+        await using var db = CreateDbContext();
+        await AssertFiiHistory(db);
+    }
+
+    private static async Task AssertFiiHistory(PrumoDbContext db)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var portfolio = new Portfolio("FII");
+        var fund = new Asset("TEST11", "Fundo", AssetType.Fii, "Logística");
+        var now = DateTimeOffset.UtcNow;
+        var date = DateOnly.FromDateTime(now.UtcDateTime).AddDays(-7);
+        CvmFiiMonthlyObservation Observation(DateOnly at, int version, decimal? nav, decimal? cash)
+            => new(fund.Id, "12345678000123", at, version, Guid.NewGuid().ToString(), $"cvm#{version}", "1", now.AddDays(-1), 10000, nav, cash);
+        db.AddRange(portfolio, fund, new PortfolioPosition(portfolio.Id, fund.Id, 10, 80, 90),
+            new TargetAllocation(portfolio.Id, AssetClass.Fii, 100),
+            Observation(date.AddMonths(-3), 1, 80, 200),
+            Observation(date, 1, 85, 150), Observation(date, 2, 100, null),
+            new AssetPrice(fund.Id, date.AddDays(6), 90, "BRL", "test", now.AddDays(-1)));
+        await db.SaveChangesAsync(ct);
+        Assert.IsType<AcceptedResult>((await CreateController(db).Generate(portfolio.Id, new(900), ct)).Result);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(x => x.PortfolioId == portfolio.Id, ct);
+        var saved = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson)!;
+        var history = saved.Candidates.Single(c => c.Identity.AssetId == fund.Id).CandidateIntelligence!.History!;
+        Assert.Equal(.9m, Assert.Single(history.Multiples).Value);
+        Assert.Equal(25m, history.Trends.Single(t => t.Metric == "NAVPerShare").ChangePercent);
+        Assert.DoesNotContain(history.Trends, t => t.Metric == "Cash");
+        Assert.Null(saved.Planning!.Pace.MonthlyAmount);
+    }
+
+    [RelationalFact]
+    public async Task Historical_recommendations_and_fundamentals_are_projected_in_postgresql()
+    {
+        await using var fixture = await ContributionJobLeaseTests.Fixture.CreateAsync();
+        await using var db = fixture.CreateDb();
+        await AssertContributionHistory(db);
+        db.ChangeTracker.Clear();
+        await AssertFiiHistory(db);
+    }
+
+    [Fact]
+    public async Task History_is_frozen_on_generation_and_replays_linked_purchases_against_the_original_portfolio()
+    {
+        await using var db = CreateDbContext();
+        await AssertContributionHistory(db);
+    }
+
+    private static async Task AssertContributionHistory(PrumoDbContext db)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, targets) = await SeedPortfolioAsync(db);
+        var stock = await db.Assets.SingleAsync(ct);
+        var fund = new Asset("FUND11", "Fundo", AssetType.Fii, "Logística");
+        db.Assets.Add(fund);
+        var snapshot = new { Candidates = new[] {
+            new { Identity = CandidateIdentity.Known(stock.Id), CurrentValue = 800m, AssetClass = AssetClass.BrazilianStock, TargetClassWeight = 50m },
+            new { Identity = CandidateIdentity.Known(fund.Id), CurrentValue = 200m, AssetClass = AssetClass.Fii, TargetClassWeight = 50m }
+        }};
+        var previous = AddCompletedGuidance(db, portfolio, targets, "previous", candidatesJson: JsonSerializer.Serialize(snapshot));
+        previous.ReplaceAllocations([new(previous.Id, fund.Id, 200m, "test", 1, "[]")]);
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var month = new DateTimeOffset(now.Year, now.Month, 10, 12, 0, 0, TimeSpan.Zero);
+        for (int i = 1; i <= 3; i++)
+        {
+            var buy = new PortfolioTransaction(portfolio.Id, PortfolioTransactionType.Buy, month.AddMonths(-i),
+                i == 1 ? previous.Id : null, 100m * i);
+            buy.Items.Add(new(buy.Id, fund.Id, i, 100m));
+            db.PortfolioTransactions.Add(buy);
+        }
+        db.AssetFundamentalSnapshots.AddRange(
+            new(stock.Id, today.AddYears(-1), FinancialPeriodType.Annual, revenue: 100, netIncome: 10),
+            new(stock.Id, today, FinancialPeriodType.Annual, revenue: 120, netIncome: 14));
+        await db.SaveChangesAsync(ct);
+        var controller = CreateController(db);
+        Assert.IsType<AcceptedResult>((await controller.Generate(portfolio.Id, new(400), ct)).Result);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(x => x.PortfolioId == portfolio.Id && x.Status == ContributionGuidanceJobStatus.Queued, ct);
+        var work = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson)!.ToRuntime();
+        var planning = Assert.IsType<ContributionPlanningContext>(work.Planning);
+        Assert.Equal(3, planning.Pace.ActiveMonths);
+        Assert.Equal(200m, planning.Pace.MonthlyAmount);
+        Assert.Equal(1, planning.Memory.Recommendations);
+        Assert.Equal(1, planning.Memory.ComparableExecutions);
+        Assert.Equal(200m, planning.Memory.Suggested);
+        Assert.Equal(100m, planning.Memory.Executed);
+        Assert.Equal(26.67m, planning.Memory.AverageSuggestedGain);
+        Assert.Equal(14.55m, planning.Memory.AverageExecutedGain);
+        var saved = await db.ContributionGuidances.SingleAsync(x => x.Id == job.ContributionGuidanceId, ct);
+        var decision = new PortfolioDecisionService().DecideDeterministically(400, work.Candidates, planning: planning);
+        Prumo.Worker.ContributionGuidanceWorker.ApplyFallback(saved, decision, "test", "deterministic-configured", work, "deterministic-configured");
+        db.ContributionGuidanceAllocations.AddRange(saved.Allocations);
+        job.Start();
+        job.Complete();
+        await db.SaveChangesAsync(ct);
+        var response = Assert.IsType<OkObjectResult>((await controller.Get(portfolio.Id, saved.Id, ct)).Result);
+        var json = JsonSerializer.SerializeToElement(response.Value, JsonSerializerOptions.Web);
+        Assert.Equal(6, json.GetProperty("planning").GetProperty("outlook").GetProperty("months").GetArrayLength());
+        Assert.Equal(2, json.GetProperty("financialHistory")[0].GetProperty("history").GetProperty("trends").GetArrayLength());
+    }
+
     private static async Task<(Portfolio Portfolio, IReadOnlyList<TargetAllocation> Targets)> SeedPortfolioAsync(PrumoDbContext db)
     {
         var portfolio = new Portfolio("Carteira de teste");

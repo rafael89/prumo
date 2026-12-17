@@ -211,8 +211,10 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             };
         }).ToArray();
 
-        var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates);
-        return new(intelligenceContextKey, baseline, positions, candidates);
+        candidates = await ContributionHistoryQueries.EnrichAsync(db, candidates, assetsById, now, ct);
+        var planning = await ContributionPlanningQueries.BuildAsync(db, portfolioId, canonicalTransactions, candidates, health, now, ct);
+        var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates, planning);
+        return new(intelligenceContextKey, baseline, positions, candidates, planning);
     }
 
     private static decimal ConfidenceValue(IntelligenceConfidence confidence) => confidence switch
@@ -226,15 +228,15 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
 
     private static DateTimeOffset? EventDate(InvestmentEvent evt) => evt.DocumentAnalysis?.Document?.PublishedAt ?? evt.OccurredAt;
 
-    public static PersistedContributionGuidanceWorkItem BuildPersistableWorkItem(ContributionGuidance baseline, IReadOnlyList<GuidancePosition> positions, IReadOnlyList<ContributionCandidate> candidates)
+    public static PersistedContributionGuidanceWorkItem BuildPersistableWorkItem(ContributionGuidance baseline, IReadOnlyList<GuidancePosition> positions, IReadOnlyList<ContributionCandidate> candidates, ContributionPlanningContext? planning = null)
     {
         const int physicalLimit = int.MaxValue;
-        var full = new ContributionGuidanceWorkItem(baseline, positions, candidates);
+        var full = new ContributionGuidanceWorkItem(baseline, positions, candidates, Planning: planning);
         var originalChars = JsonSerializer.Serialize(full).Length;
 
         var projectedCandidates = candidates.Select(ProjectForR5).ToArray();
         var projected = new PersistedContributionGuidanceWorkItem(
-            PersistedContributionBaseline.From(baseline), projectedCandidates.Select(PersistedContributionCandidate.From).ToArray());
+            PersistedContributionBaseline.From(baseline), projectedCandidates.Select(PersistedContributionCandidate.From).ToArray(), Planning: planning);
         var projectedChars = JsonSerializer.Serialize(projected).Length;
         var selected = projected;
         var persistedChars = projectedChars;
@@ -273,4 +275,4 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
 
 }
 
-public sealed record ContributionContext(string IntelligenceContextKey, ContributionGuidance Baseline, IReadOnlyList<GuidancePosition> Positions, IReadOnlyList<ContributionCandidate> Candidates);
+public sealed record ContributionContext(string IntelligenceContextKey, ContributionGuidance Baseline, IReadOnlyList<GuidancePosition> Positions, IReadOnlyList<ContributionCandidate> Candidates, ContributionPlanningContext? Planning = null);

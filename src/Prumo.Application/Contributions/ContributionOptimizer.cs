@@ -14,11 +14,11 @@ internal static class ContributionOptimizer
 
     internal sealed record Plan(IReadOnlyList<CandidateAllocation> Allocations, decimal Cost);
     internal sealed record Result(IReadOnlyList<Plan> Plans, int Evaluated);
-    private sealed record Limit(decimal Desired, decimal Ceiling);
+    internal sealed record Limit(decimal Desired, decimal Ceiling);
 
     // Projection onto a capped simplex. All amounts are in reais. After solving for
     // the common offset, assign residual cents by marginal benefit in stable order.
-    private static decimal[] Distribute(decimal amount, Limit[] limits)
+    internal static decimal[] Distribute(decimal amount, Limit[] limits)
     {
         var target = Math.Min(amount, limits.Sum(x => x.Ceiling));
         if (target <= 0) return new decimal[limits.Length];
@@ -88,7 +88,7 @@ internal static class ContributionOptimizer
             var budget = budgets[i];
             if (budget <= 0) continue;
             var shortlist = classes[i].Eligible.Where(x => (x.UnitPrice ?? .01m) <= budget)
-                .OrderBy(RadarRisk).ThenByDescending(x => x.DecisionScore)
+                .OrderBy(RadarRisk).ThenByDescending(x => x.DecisionScore + (x.CandidateIntelligence?.History?.Adjustment ?? 0))
                 .ThenByDescending(x => policy.PreferExistingPositionsWhenEquivalent && x.HasPosition)
                 .ThenBy(x => x.CurrentValue).ThenBy(x => x.Ticker, StringComparer.Ordinal)
                 .ThenBy(x => x.CandidateKey.Value, StringComparer.Ordinal).Take(ShortlistSize).ToArray();
@@ -187,7 +187,7 @@ internal static class ContributionOptimizer
                 : quality is { Freshness: FinancialEvidenceFreshness.Fresh, Category: "Acceptable" } ? -1m : 0;
             var positionCost = (2 * c.CurrentValue + item.Amount) / projected * 100;
             cost += item.Amount / spent * (positionCost + 25 * RadarRisk(c) - c.DecisionScore / 2
-                + qualityPenalty + (policy.PreferExistingPositionsWhenEquivalent && !c.HasPosition ? .5m : 0));
+                + qualityPenalty - (c.CandidateIntelligence?.History?.Adjustment ?? 0) + (policy.PreferExistingPositionsWhenEquivalent && !c.HasPosition ? .5m : 0));
         }
         if (before.Sector.Coverage == ExposureCoverage.Complete || before.Geography.Coverage == ExposureCoverage.Complete
             || before.Currency.Coverage == ExposureCoverage.Complete)

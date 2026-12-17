@@ -66,7 +66,7 @@ public sealed class ContributionJobLeaseTests
         Assert.Single(claims, x => x is not null);
     }
 
-    private sealed class Fixture(string connection, string database, ServiceProvider services) : IAsyncDisposable
+    internal sealed class Fixture(string connection, string database, ServiceProvider services) : IAsyncDisposable
     {
         private const string AdminConnection = "Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=dev123";
         public PrumoDbContext CreateDb() => new(new DbContextOptionsBuilder<PrumoDbContext>().UseNpgsql(connection).Options);

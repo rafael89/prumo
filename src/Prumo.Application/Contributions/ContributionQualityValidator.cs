@@ -8,7 +8,7 @@ public sealed record ContributionQualityCheck(bool Accepted, string Code, string
 /// <summary>Compare feasible compositions using local data only. Deltas are percentage points.</summary>
 public static class ContributionQualityValidator
 {
-    public const string Version = "local-composition-v1";
+    public const string Version = "local-composition-v2";
     private const decimal MaterialGap = 2m;
     private const decimal Noise = .01m;
 
@@ -24,6 +24,8 @@ public static class ContributionQualityValidator
                 warnings.Add($"{c.Ticker} sem preço local para conferir a quantidade.");
             if (c.CandidateIntelligence?.Freshness?.ByMetric.Values.Contains(MetricApplicability.Stale) == true)
                 warnings.Add($"{c.Ticker} possui indicadores desatualizados.");
+            if (c.CandidateIntelligence?.History?.TrendSignal < 0)
+                warnings.Add($"{c.Ticker} apresentou deterioração em múltiplos indicadores comparáveis.");
             if (c.CandidateIntelligence?.MetricEvidence.Any(x => x.Status == MetricEvidenceResolutionStatus.Conflict) == true)
                 warnings.Add($"{c.Ticker} possui indicadores conflitantes.");
         }
@@ -54,7 +56,7 @@ public static class ContributionQualityValidator
         decimal Share(IReadOnlyList<CandidateAllocation> items, Func<ContributionCandidate, bool> matches) => items
             .Where(a => matches(byKey[a.Key])).Sum(a => a.Amount) / items.Sum(a => a.Amount);
         static bool Caution(ContributionCandidate c) => ContributionOptimizer.RadarRisk(c) > 0;
-        static bool Weak(ContributionCandidate c) => c.Identity.AssetId is Guid id
+        static bool Weak(ContributionCandidate c) => c.CandidateIntelligence?.History?.TrendSignal < 0 || c.Identity.AssetId is Guid id
             && ContributionOptimizer.CanUseIncome(c)
             && CandidateFinancialEvaluator.Evaluate(id, c.AssetType, c.FinancialSnapshot).Quality
                 is { Category: "Weak", Freshness: FinancialEvidenceFreshness.Fresh };

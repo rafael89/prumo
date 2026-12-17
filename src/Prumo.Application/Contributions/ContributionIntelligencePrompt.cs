@@ -9,8 +9,8 @@ public static class ContributionIntelligencePrompt
     // Kept for the legacy evaluation/selection contract. R5 has its own prompt
     // version so historical R4 traces remain comparable.
     public const string Version = "r4-contribution-v12";
-    public const string AllocationVersion = "r5-constrained-allocation-v9-local-composition";
-    public const string AllocationReviewVersion = "r5-composition-review-v6-local-composition";
+    public const string AllocationVersion = "r5-constrained-allocation-v10-local-history";
+    public const string AllocationReviewVersion = "r5-composition-review-v7-local-history";
 
     public static string BuildAllocationProposal(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy? investorPolicy = null, string? rejectionReason = null)
     {
@@ -149,6 +149,7 @@ public static class ContributionIntelligencePrompt
         }, JsonOptions);
         const string instructions = """
             Candidate Intelligence é somente evidência contextual. Informações ausentes, indisponíveis ou desatualizadas não são evidência positiva. Não produza recomendação, ranking ou BuyScore a partir delas.
+            Em localHistory, compare somente o mesmo indicador com sua própria mediana ou a de pares. Data nula indica preço sem data confirmada. Não use esse valor para priorizar um ativo. Tendências e múltiplos servem como desempate, sem projeção de retorno.
             Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Evite aumentar o desvio das classes e a maior posição em relação à referência calculada. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
             O contexto financeiro canônico é MetricEvidence. Available significa que existe evidência atual; Partial significa que a dimensão aplicável está incompleta; Unavailable significa que um dado aplicável não foi encontrado; Stale significa que a evidência aplicável está desatualizada; NotApplicable significa que a métrica não é pertinente a este tipo de ativo. Conflict significa que existem evidências divergentes: reduza a confiança nessa métrica, não resolva o conflito arbitrariamente e não trate a métrica como um fato único nem como prova de que o ativo é ruim. Mais documentos não tornam um ativo melhor. Valuation é evidência, não conclusão, e nenhuma métrica isolada determina uma alocação.
             FundOfFunds é uma estrutura de fundo, não um setor econômico. Não infira diversificação setorial a partir do rótulo FundOfFunds. Quando a exposição subjacente estiver Unavailable, trate seu efeito sobre a diversificação setorial como desconhecido, não como positivo ou negativo.
@@ -227,6 +228,7 @@ public static class ContributionIntelligencePrompt
         }, JsonOptions);
         const string instructions = """
             FundOfFunds é uma estrutura de fundo, não um setor econômico. Não infira diversificação setorial a partir do rótulo FundOfFunds. Quando a exposição subjacente estiver Unavailable, trate seu efeito sobre a diversificação setorial como desconhecido, não como positivo ou negativo.
+            Em localHistory, compare somente o mesmo indicador com sua própria mediana ou a de pares. Data nula indica preço sem data confirmada. Não use esse valor para priorizar um ativo. Tendências e múltiplos servem como desempate, sem projeção de retorno.
             Se unitPrice estiver disponível, use valores múltiplos desse preço local (quantidades inteiras). Deixe o saldo que não comportar uma unidade sem alocar. Evite aumentar o desvio das classes e a maior posição em relação à referência calculada. Explique a escolha com dados fornecidos, indicando limitações de cobertura.
             O contexto financeiro canônico é MetricEvidence. Available significa que existe evidência atual; Partial significa que a dimensão aplicável está incompleta; Unavailable significa que um dado aplicável não foi encontrado; Stale significa que a evidência aplicável está desatualizada; NotApplicable significa que a métrica não é pertinente a este tipo de ativo. Conflict significa que existem evidências divergentes: reduza a confiança nessa métrica, não resolva o conflito arbitrariamente e não trate a métrica como um fato único nem como prova de que o ativo é ruim. Mais documentos não tornam um ativo melhor. Valuation é evidência, não conclusão, e nenhuma métrica isolada determina uma alocação.
             Você revisa uma proposta R5 já validada pelo backend. A proposta original, o estado antes/depois e os impactos foram calculados deterministicamente para a composição inteira. Eventos e assessments podem ter sido limitados; os contadores informam quando há contexto omitido, que não deve ser interpretado como ausência de risco.
@@ -439,6 +441,7 @@ public static class ContributionIntelligencePrompt
         return new
         {
             source = "MetricEvidence",
+            localHistory = intelligence?.History,
             assetType = candidate.AssetType,
             fundType,
             dimensions = FinancialDimensionNames(candidate, fundType).Select(x => new

@@ -60,7 +60,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
 
         var persisted = new PersistedContributionGuidance(portfolioId, amount, snapshot, targetKey, intelligenceContextKey, ContributionEngineVersion, "pending-ai", "pending", "Pending", "Análise em andamento: o Prumo está avaliando os candidatos e os limites da carteira.", "{}");
         db.ContributionGuidances.Add(persisted);
-        var workItem = ContributionContextBuilder.BuildPersistableWorkItem(context.Baseline, context.Positions, context.Candidates);
+        var workItem = ContributionContextBuilder.BuildPersistableWorkItem(context.Baseline, context.Positions, context.Candidates, context.Planning);
         persisted.UpdateIntelligence("pending-ai", "pending", "Pending", "Análise em andamento: o Prumo está avaliando os candidatos e os limites da carteira.",
             JsonSerializer.Serialize(new
             {
@@ -180,6 +180,12 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 })
                 .ToArray() ?? Array.Empty<object>();
         }
+        var planning = workItem?.Planning;
+        var selected = workItem?.Candidates.Where(c => c.Identity.AssetId is Guid id && selectedAssetIds.Contains(id)).ToArray() ?? [];
+        var outlook = planning is not null && selected.Length == allocations.Length
+            ? ContributionPlanning.Project(planning, selected.Select(c =>
+                new PlannedClassAmount(c.AssetClass, allocations.Single(a => a.AssetId == c.Identity.AssetId).Amount)).ToArray())
+            : null;
         var decision = DeserializeDecision(item.MetadataJson);
         var allocated = allocations.Sum(x => x.Amount) + classAllocations.Sum(x => x.Amount);
         // The persisted decision describes the deterministic baseline, while the
@@ -208,6 +214,8 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             allocations,
             classAllocations,
             avoidedCandidates,
+            planning = planning is null ? null : new { planning.Month, planning.Pace, planning.Memory, outlook },
+            financialHistory = selected.Where(c => c.CandidateIntelligence?.History is not null).Select(c => new { c.Ticker, c.CandidateIntelligence!.History }),
             decision = decision is null ? null : new
             {
                 decisionType = effectiveDecisionType,
@@ -327,6 +335,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         "PrimaryStructuralImprovement" => "Este cenário corrige melhor a principal defasagem da carteira.",
         "Concentration" or "LowerResultingConcentration" => "Entre alternativas equivalentes, esta reduz a concentração da carteira.",
         "SecondaryExposure" => "Entre alternativas equivalentes, esta melhora a diversificação da carteira.",
+        "FutureDeviation" => "Entre composições próximas, esta reduz mais o desvio acumulado na simulação dos próximos seis meses.",
         "FinancialQuality" => "Entre alternativas estruturalmente equivalentes, esta apresentou melhor qualidade financeira.",
         "RecentContribution" => "Entre alternativas equivalentes, esta evita repetir um aporte recente.",
         "MaintenanceMarginalBenefit" => "A carteira está dentro da tolerância entre classes; este destino apresentou o melhor benefício marginal entre as alternativas elegíveis.",

@@ -41,6 +41,8 @@ public sealed record CandidateIntelligence(
     IReadOnlyList<EvidenceReference> Evidence,
     CandidateIntelligenceCoverage Coverage)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ContributionFinancialHistory? History { get; init; }
     public IReadOnlyList<MetricEvidenceResolution> MetricEvidence { get; init; } = Array.Empty<MetricEvidenceResolution>();
     public IReadOnlyList<CandidateDimensionCoverage> DimensionalCoverage { get; init; } = Array.Empty<CandidateDimensionCoverage>();
     public CandidateFreshness? Freshness { get; init; }

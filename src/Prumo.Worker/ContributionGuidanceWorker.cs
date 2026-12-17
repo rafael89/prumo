@@ -44,7 +44,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                         }).ToArray()
                     };
                     var investorPolicy = InvestorPolicy.Current;
-                    var deterministicDecision = new PortfolioDecisionService().DecideDeterministically(guidance.RequestedAmount, workItem.Candidates, investorPolicy);
+                    var deterministicDecision = new PortfolioDecisionService().DecideDeterministically(guidance.RequestedAmount, workItem.Candidates, investorPolicy, workItem.Planning);
                     var usedFallback = false;
                     var executionPath = "normal";
                     var deterministicOptions = BuildScenarioOptions(deterministicDecision);

@@ -18,7 +18,7 @@ public sealed record PortfolioDecision(PortfolioDecisionType DecisionType, decim
 
 public sealed class PortfolioDecisionService
 {
-    public PortfolioDecision DecideDeterministically(decimal amount, IReadOnlyList<ContributionCandidate> candidates, InvestorPolicy? investorPolicy = null)
+    public PortfolioDecision DecideDeterministically(decimal amount, IReadOnlyList<ContributionCandidate> candidates, InvestorPolicy? investorPolicy = null, ContributionPlanningContext? planning = null)
     {
         candidates ??= Array.Empty<ContributionCandidate>();
         investorPolicy ??= InvestorPolicy.Current;
@@ -36,9 +36,25 @@ public sealed class PortfolioDecisionService
                 with { StructuralNeeds = structuralNeeds, RebalanceMode = mode, PrimaryNeed = needs.FirstOrDefault() };
 
         var plans = search.Plans.ToArray();
+        // Use the six-month path only to break a near tie, never to override
+        // blocks, today's ceilings, or a materially superior current composition.
+        var usedOutlook = false;
+        if (planning?.Pace.MonthlyAmount is > 0 && plans.Length > 1)
+        {
+            var byKey = candidates.ToDictionary(x => x.CandidateKey);
+            var best = plans[0];
+            var paths = plans.Where(p => p.Cost <= best.Cost + .25m)
+                .Select(p => (Plan: p, Path: ContributionPlanning.Project(planning, p.Allocations
+                    .Select(a => new PlannedClassAmount(byKey[a.Key].AssetClass, a.Amount)).ToArray()))).ToArray();
+            var preferred = paths.Where(x => x.Path.InitialDeviation <= paths[0].Path.InitialDeviation)
+                .OrderBy(x => x.Path.Months.Sum(m => m.Deviation)).First().Plan;
+            var index = Array.IndexOf(plans, preferred);
+            usedOutlook = index > 0;
+            if (usedOutlook) (plans[0], plans[index]) = (plans[index], plans[0]);
+        }
         // Relative multiples are only comparable for tied single-asset alternatives
         // of the same sector. Never use one leg to price an entire basket.
-        if (plans[0].Allocations.Count == 1)
+        if (!usedOutlook && plans[0].Allocations.Count == 1)
         {
             for (var i = 1; i < plans.Length; i++)
             {
@@ -55,8 +71,8 @@ public sealed class PortfolioDecisionService
         var chosen = candidates.Single(x => x.CandidateKey == winner.Allocations[0].Key);
         var type = winner.Allocations.Count > 1 ? PortfolioDecisionType.SplitContribution
             : chosen.HasPosition ? PortfolioDecisionType.ReinforceExisting : PortfolioDecisionType.AddNewAsset;
-        var factor = "ProjectedComposition";
-        if (runner is not null && winner.Allocations.Count == 1 && runner.Allocations.Count == 1)
+        var factor = usedOutlook ? "FutureDeviation" : "ProjectedComposition";
+        if (!usedOutlook && runner is not null && winner.Allocations.Count == 1 && runner.Allocations.Count == 1)
         {
             if (QualityRank(candidates, financial, winner) > QualityRank(candidates, financial, runner)) factor = "FinancialQuality";
             else if (plans[0].Cost == plans[1].Cost && CompareRelativeValuation(candidates, financial, winner.Allocations[0], runner.Allocations[0]) < 0)
@@ -99,16 +115,16 @@ public sealed class PortfolioDecisionService
             || leftCandidate.SectorCategory != rightCandidate.SectorCategory)
             return 0;
 
-        var leftValue = RelativeValuationValue(financial.FirstOrDefault(x => x.AssetId == leftCandidate.Identity.AssetId)?.Valuation);
-        var rightValue = RelativeValuationValue(financial.FirstOrDefault(x => x.AssetId == rightCandidate.Identity.AssetId)?.Valuation);
-        return leftValue.HasValue && rightValue.HasValue ? leftValue.Value.CompareTo(rightValue.Value) : 0;
-    }
-
-    private static decimal? RelativeValuationValue(CandidateValuationEvaluation? valuation)
-    {
-        if (valuation is null || valuation.Metrics.Count == 0 || valuation.Freshness == FinancialEvidenceFreshness.Stale) return null;
-        var multiples = valuation.Metrics.Where(x => (x.Metric is "P/E" or "P/B" or "EV/EBITDA") && x.Value > 0).Select(x => x.Value).ToArray();
-        return multiples.Length == 0 ? null : multiples.Average();
+        // The historical model uses one reference distribution per multiple. Keep
+        // legacy work items comparable only when like-for-like metrics agree.
+        if (leftCandidate.CandidateIntelligence?.History is not null || rightCandidate.CandidateIntelligence?.History is not null) return 0;
+        var l = financial.FirstOrDefault(x => x.AssetId == leftCandidate.Identity.AssetId)?.Valuation;
+        var r = financial.FirstOrDefault(x => x.AssetId == rightCandidate.Identity.AssetId)?.Valuation;
+        if (l?.Freshness != FinancialEvidenceFreshness.Fresh || r?.Freshness != FinancialEvidenceFreshness.Fresh) return 0;
+        var directions = l.Metrics.Where(x => x.Value > 0 && x.Metric is "P/E" or "P/B" or "EV/EBITDA")
+            .Join(r.Metrics.Where(x => x.Value > 0), x => x.Metric, x => x.Metric, (a, b) => a.Value.CompareTo(b.Value))
+            .Where(v => v != 0).Distinct().ToArray();
+        return directions.Length == 1 ? directions[0] : 0;
     }
 
     public PortfolioDecision Decide(decimal amount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<(Guid AssetId, decimal Amount)> recommended)

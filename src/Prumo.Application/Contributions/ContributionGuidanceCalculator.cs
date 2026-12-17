@@ -76,7 +76,7 @@ public sealed class ContributionGuidanceCalculator
         });
     }
 
-    public ContributionGuidance Calculate(ContributionGuidanceInput input, IReadOnlyList<ContributionCandidate>? context = null)
+    public ContributionGuidance Calculate(ContributionGuidanceInput input, IReadOnlyList<ContributionCandidate>? context = null, ContributionPlanningContext? planning = null)
     {
         if (input.PortfolioId == Guid.Empty) throw new ArgumentException("A carteira é obrigatória.", nameof(input.PortfolioId));
         var amount = decimal.Round(input.ContributionAmount, 2, MidpointRounding.AwayFromZero);
@@ -98,7 +98,7 @@ public sealed class ContributionGuidanceCalculator
                 p.ListingCountryCode, p.TradingCurrency, p.FinancialSnapshot)
             { FundType = p.FundType, UnderlyingSectorExposure = p.UnderlyingSectorExposure, IsEstablishingPosition = p.IsEstablishingPosition };
         }).ToArray();
-        var decision = new PortfolioDecisionService().DecideDeterministically(amount, candidates);
+        var decision = new PortfolioDecisionService().DecideDeterministically(amount, candidates, planning: planning);
         var selected = decision.RecommendedScenario?.Allocations.ToDictionary(x => x.Key, x => x.Amount) ?? [];
         var allocations = new List<ContributionAllocation>();
         var avoided = new List<AvoidedCandidate>();

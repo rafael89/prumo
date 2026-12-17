@@ -130,7 +130,8 @@ public sealed record ContributionGuidanceWorkItem(
     int CandidatePayloadPersistedChars = 0,
     decimal CandidatePayloadReductionPercent = 0,
     int CandidatePayloadTruncatedEventCount = 0,
-    int CandidatePayloadTruncatedSummaryCount = 0);
+    int CandidatePayloadTruncatedSummaryCount = 0,
+    ContributionPlanningContext? Planning = null);
 
 // Persisted contribution contract. It deliberately contains only the data
 // needed to rebuild the runtime contribution context; rich application/domain
@@ -144,10 +145,11 @@ public sealed record PersistedContributionGuidanceWorkItem(
     int CandidatePayloadPersistedChars = 0,
     decimal CandidatePayloadReductionPercent = 0,
     int CandidatePayloadTruncatedEventCount = 0,
-    int CandidatePayloadTruncatedSummaryCount = 0)
+    int CandidatePayloadTruncatedSummaryCount = 0,
+    ContributionPlanningContext? Planning = null)
 {
     public ContributionGuidanceWorkItem ToRuntime()
-        => new(Baseline.ToRuntime(), Array.Empty<GuidancePosition>(), (Candidates ?? Array.Empty<PersistedContributionCandidate>()).Select(x => x.ToRuntime()).ToArray(), CandidateIntelligencePayloadLimited, CandidatePayloadOriginalChars, CandidatePayloadProjectedChars, CandidatePayloadPersistedChars, CandidatePayloadReductionPercent, CandidatePayloadTruncatedEventCount, CandidatePayloadTruncatedSummaryCount);
+        => new(Baseline.ToRuntime(), Array.Empty<GuidancePosition>(), (Candidates ?? Array.Empty<PersistedContributionCandidate>()).Select(x => x.ToRuntime()).ToArray(), CandidateIntelligencePayloadLimited, CandidatePayloadOriginalChars, CandidatePayloadProjectedChars, CandidatePayloadPersistedChars, CandidatePayloadReductionPercent, CandidatePayloadTruncatedEventCount, CandidatePayloadTruncatedSummaryCount, Planning);
 }
 
 public sealed record PersistedContributionBaseline(
