@@ -155,18 +155,22 @@ function formatDateTime(value: string) {
   return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
+const marketTimeZone = 'America/Sao_Paulo'
+const calendarDate = new Intl.DateTimeFormat('en-CA', { timeZone: marketTimeZone })
+const publicationDate = new Intl.DateTimeFormat('pt-BR', { timeZone: marketTimeZone, dateStyle: 'short' })
+
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium' }).format(new Date(value))
+  return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: marketTimeZone }).format(new Date(value))
 }
 
 function formatRelativeDate(value: string | null) {
   if (!value) return 'Sem data informada'
   const date = new Date(value)
-  const elapsedDays = Math.floor((Date.now() - date.getTime()) / 86_400_000)
+  const elapsedDays = (Date.parse(calendarDate.format(Date.now())) - Date.parse(calendarDate.format(date))) / 86_400_000
   if (elapsedDays <= 0) return 'Hoje'
   if (elapsedDays === 1) return 'Ontem'
   if (elapsedDays < 7) return `${elapsedDays} dias atrás`
-  return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short' }).format(date)
+  return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short', timeZone: marketTimeZone }).format(date)
 }
 
 function RadarPriorityIcon({ priority }: { priority: number }) {
@@ -335,8 +339,11 @@ function RecentUpdatesCard({ items: initialItems, totalItems, portfolioId }: { i
             </summary>
             <ul className="mb-3 ml-2 space-y-1 border-l border-slate-200 pl-3">
               {documents.map(document => <li key={document.documentId ?? document.assessmentId}>
-                <button type="button" onClick={() => setSelectedItem(document)} className="w-full rounded-lg px-2 py-2 text-left text-sm leading-5 text-slate-700 transition hover:bg-stone-50">
-                  <span className="block truncate">{!reportLabel && <NewsTicker asset={document.asset} importance={document.documentImportance} />}{newsPreview(document.eventSummary)}</span>
+                <button type="button" onClick={() => setSelectedItem(document)} className="flex w-full min-w-0 flex-col gap-1 rounded-lg px-2 py-2 text-left text-sm leading-5 text-slate-700 transition hover:bg-stone-50 sm:flex-row sm:items-center sm:gap-3">
+                  <span className="line-clamp-2 min-w-0 wrap-anywhere sm:block sm:flex-1 sm:truncate">{!reportLabel && <NewsTicker asset={document.asset} importance={document.documentImportance} />}{newsPreview(document.eventSummary)}</span>
+                  {document.occurredAt && <time dateTime={document.occurredAt} className="shrink-0 text-xs whitespace-nowrap text-slate-500 tabular-nums">
+                    <span className="sr-only">Publicado em </span>{publicationDate.format(new Date(document.occurredAt))}
+                  </time>}
                 </button>
               </li>)}
             </ul>
@@ -387,7 +394,7 @@ function dividendComponentLabel(component: DividendComponent) {
 }
 
 function DividendPaymentDate({ value }: { value: string }) {
-  const [today] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()))
+  const [today] = useState(() => calendarDate.format(new Date()))
   const daysUntilPayment = Math.round((Date.parse(value) - Date.parse(today)) / 86_400_000)
   const isPaymentDay = daysUntilPayment === 0
   const label = new Intl.DateTimeFormat('pt-BR').format(new Date(`${value}T12:00:00`))
@@ -527,7 +534,7 @@ function PortfolioAllocationCard({ data, privacyHidden = false }: { data: Dashbo
 
 export function DashboardOverview({ dashboard, activePortfolio, portfoliosLoading = false, portfoliosError = false, retryPortfolios, privacyHidden = false }: DashboardOverviewProps) {
   const isMobile = useSyncExternalStore(subscribeToDashboardWidth, () => window.matchMedia(dashboardMobileQuery).matches, () => false)
-  const [month, setMonth] = useState(() => `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()).slice(0, 7)}-01`)
+  const [month, setMonth] = useState(() => `${calendarDate.format(new Date()).slice(0, 7)}-01`)
   const portfolioId = activePortfolio?.id
   const forecast = useQuery({
     queryKey: ['dividend-forecast', portfolioId, month],
