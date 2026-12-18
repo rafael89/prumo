@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - main
@@ -9,7 +10,8 @@ on:
       - main
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  # Serialize a main push and a subsequent release build of the same commit.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -18,6 +20,7 @@ permissions:
 jobs:
   changes:
     name: Detect image changes
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       api: ${{ steps.filter.outputs.api }}
@@ -35,7 +38,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           api=false; worker=false; frontend=false
-          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            frontend=true
+          elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             api=true; worker=true; frontend=true
           else
             git diff --no-renames --name-only -z "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-paths"
@@ -171,7 +176,7 @@ jobs:
     if: needs.changes.outputs.images == 'true'
     runs-on: ubuntu-latest
     concurrency:
-      group: prumo-images-${{ github.event_name == 'push' && 'main' || github.run_id }}
+      group: prumo-images-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
       cancel-in-progress: false
     steps:
       - name: Checkout
@@ -229,7 +234,7 @@ jobs:
 
       # The full smoke test builds all images; only changed images are transferred.
       - name: Save tested images
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           API_CHANGED: ${{ needs.changes.outputs.api }}
@@ -245,7 +250,7 @@ jobs:
           docker save "${images[@]}" -o "$RUNNER_TEMP/prumo-images.tar"
 
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         with:
           name: tested-images
           path: ${{ runner.temp }}/prumo-images.tar
@@ -254,7 +259,7 @@ jobs:
   publish:
     name: Publish tested images
     needs: [changes, images]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.images.result == 'success'
+    if: github.ref == 'refs/heads/main' && needs.images.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -272,7 +277,7 @@ jobs:
       - name: Load tested images
         run: docker load -i "$RUNNER_TEMP/prumo-images.tar"
       - name: Log in to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
@@ -281,7 +286,7 @@ jobs:
 
       - name: Publish tested images
         id: publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           API_CHANGED: ${{ needs.changes.outputs.api }}
@@ -316,7 +321,7 @@ jobs:
   deploy:
     name: Deploy
     needs: [changes, publish]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.publish.result == 'success'
+    if: github.ref == 'refs/heads/main' && needs.publish.result == 'success'
     permissions:
       packages: read
     outputs:
