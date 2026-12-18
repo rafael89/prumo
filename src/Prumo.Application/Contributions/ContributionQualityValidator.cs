@@ -8,7 +8,7 @@ public sealed record ContributionQualityCheck(bool Accepted, string Code, string
 /// <summary>Compare feasible compositions using local data only. Deltas are percentage points.</summary>
 public static class ContributionQualityValidator
 {
-    public const string Version = "local-composition-v4";
+    public const string Version = "local-composition-v5";
     private const decimal MaterialGap = 2m;
     private const decimal Noise = .01m;
 
@@ -63,25 +63,35 @@ public static class ContributionQualityValidator
             && ContributionOptimizer.CanUseIncome(c)
             && CandidateFinancialEvaluator.Evaluate(id, c.AssetType, c.FinancialSnapshot).Quality
                 is { Category: "Weak", Freshness: FinancialEvidenceFreshness.Fresh };
-        var caution = Share(proposed, Caution) - Share(reference, Caution);
-        var weak = Share(proposed, Weak) - Share(reference, Weak);
-        var exposureGain = Improves(baseline.PortfolioAfter.Sector, proposal.PortfolioAfter.Sector)
-            || Improves(baseline.PortfolioAfter.Geography, proposal.PortfolioAfter.Geography)
-            || Improves(baseline.PortfolioAfter.Currency, proposal.PortfolioAfter.Currency);
-        var exposureLoss = Improves(proposal.PortfolioAfter.Sector, baseline.PortfolioAfter.Sector)
-            || Improves(proposal.PortfolioAfter.Geography, baseline.PortfolioAfter.Geography)
-            || Improves(proposal.PortfolioAfter.Currency, baseline.PortfolioAfter.Currency);
-        if (gap >= -Noise && largest >= -Noise && !exposureGain && caution >= 0 && weak >= 0
-            && (gap > Noise || largest > Noise || caution > 0 || weak > 0 || exposureLoss)
+        // All differences are in percentage points. Small gains can justify a
+        // trade-off, but a loss alone must be material to veto the proposal.
+        var local = baseline.PortfolioAfter;
+        var ai = proposal.PortfolioAfter;
+        (string Metric, decimal Difference)[] differences =
+        [
+            ("O desvio agregado das classes", gap),
+            ("O peso da maior posição", largest),
+            ("A parcela do aporte em ativos com cautela", 100m * (Share(proposed, Caution) - Share(reference, Caution))),
+            ("A parcela do aporte em ativos com fundamentos fracos ou em deterioração", 100m * (Share(proposed, Weak) - Share(reference, Weak))),
+            ("A maior exposição setorial", ExposureDifference(local.Sector, ai.Sector)),
+            ("A maior exposição geográfica", ExposureDifference(local.Geography, ai.Geography)),
+            ("A maior exposição cambial", ExposureDifference(local.Currency, ai.Currency))
+        ];
+        if (differences.All(d => d.Difference >= -Noise)
             && proposed.Sum(x => x.Amount) <= reference.Sum(x => x.Amount))
-            return Reject("dominated", "A referência apresenta vantagem em equilíbrio, concentração, cautelas ou fundamentos sem perda nas demais dimensões comparáveis.");
+        {
+            var loss = differences.MaxBy(d => d.Difference);
+            if (loss.Difference > MaterialGap)
+                return Reject("dominated", $"{loss.Metric} supera a referência em {loss.Difference:0.##} p.p. sem ganho nas demais dimensões comparáveis.");
+        }
 
         return new(true, "accepted", "Composição aprovada na comparação local.", gap, largest, warnings);
     }
 
-    private static bool Improves(PortfolioExposureDimensionSummary before, PortfolioExposureDimensionSummary after)
-        => before.Coverage == ExposureCoverage.Complete && after.Coverage == ExposureCoverage.Complete
-            && after.Buckets.Max(x => x.PortfolioPercentage) + Noise < before.Buckets.Max(x => x.PortfolioPercentage);
+    private static decimal ExposureDifference(PortfolioExposureDimensionSummary reference, PortfolioExposureDimensionSummary proposal)
+        => reference.Coverage == ExposureCoverage.Complete && proposal.Coverage == ExposureCoverage.Complete
+            ? proposal.Buckets.Max(x => x.PortfolioPercentage) - reference.Buckets.Max(x => x.PortfolioPercentage)
+            : 0m;
 }
 
 public sealed class ContributionQualityException(ContributionQualityCheck check)

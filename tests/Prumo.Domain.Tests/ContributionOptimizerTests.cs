@@ -123,7 +123,24 @@ public sealed class ContributionOptimizerTests
         Assert.Contains("desvio", provider.Rejection);
     }
 
-    private sealed class TestProvider(bool correctOnRetry) : IContributionIntelligenceProvider
+    [Fact]
+    public async Task Worker_accepts_a_small_tradeoff_on_the_first_attempt()
+    {
+        var candidates = Balanced();
+        var decision = new PortfolioDecisionService().DecideDeterministically(2000, candidates);
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var metrics = new WorkerMetrics();
+        using var worker = new ContributionGuidanceWorker(services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<ContributionGuidanceWorker>.Instance, metrics);
+        var provider = new TestProvider(false, Proposal(new(candidates[0].CandidateKey, 1100), new(candidates[1].CandidateKey, 900)));
+        var result = await worker.ProposeValidatedAllocationAsync(provider, Guid.NewGuid(), 2000, candidates,
+            ContributionGuidanceWorker.BuildScenarioOptions(decision), InvestorPolicy.Current, TestContext.Current.CancellationToken);
+        Assert.Equal(0, result.RetryCount);
+        Assert.Equal(1, provider.Calls);
+        Assert.Contains(result.Allocations, a => a.Amount == 1100);
+    }
+
+    private sealed class TestProvider(bool correctOnRetry, AllocationProposal? first = null) : IContributionIntelligenceProvider
     {
         public int Calls { get; private set; }
         public string? Rejection { get; private set; }
@@ -135,6 +152,7 @@ public sealed class ContributionOptimizerTests
         {
             Calls++;
             Rejection = rejectionReason;
+            if (Calls == 1 && first is not null) return Task.FromResult(first);
             return Task.FromResult(correctOnRetry && Calls == 2
                 ? Proposal(new(candidates[0].CandidateKey, 1000), new(candidates[1].CandidateKey, 1000))
                 : Proposal(new AllocationProposalAllocation(candidates[0].CandidateKey, amount)));
@@ -239,6 +257,40 @@ public sealed class ContributionOptimizerTests
         var check = ContributionQualityValidator.Evaluate([a, b], [new(a.Identity, 2000)], [new(b.Identity, 2000)]);
         Assert.Equal("dominated", check.Code);
         Assert.False(check.Accepted);
+        Assert.Contains("cautela", check.Explanation);
+        Assert.Contains("100 p.p.", check.Explanation);
+    }
+
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(41, false)]
+    public void Caution_difference_is_measured_in_points_of_the_contribution(int shift, bool accepted)
+    {
+        var a = Candidate("AAA", AssetClass.Fii, 5000, 100) with { CurrentClassWeight = 100 };
+        var b = a with { Ticker = "BBB", Identity = CandidateIdentity.Known(Guid.NewGuid()),
+            CurrentAssessments = [new("High", "Monitor", "Caution", "alert", "", "", .9m, [])] };
+        var check = ContributionQualityValidator.Evaluate([a, b], [new(a.Identity, 1000), new(b.Identity, 1000)],
+            [new(a.Identity, 1000 - shift), new(b.Identity, 1000 + shift)]);
+        Assert.Equal(accepted, check.Accepted);
+    }
+
+    [Theory]
+    [InlineData(120, true)]
+    [InlineData(360, false)]
+    public void Geographic_concentration_requires_a_material_loss_with_complete_coverage(int shift, bool accepted)
+    {
+        var largest = Candidate("AAA", AssetClass.BrazilianStock, 6000, 100) with
+            { CurrentClassWeight = 100, GeographicExposures = [new("BR", 100)] };
+        var a = Candidate("BBB", AssetClass.BrazilianStock, 2000, 100) with
+            { CurrentClassWeight = 100, GeographicExposures = [new("BR", 100)] };
+        var b = Candidate("CCC", AssetClass.BrazilianStock, 2000, 100) with
+            { CurrentClassWeight = 100, GeographicExposures = [new("US", 100)] };
+        CandidateAllocation[] reference = [new(a.Identity, 1000), new(b.Identity, 1000)];
+        CandidateAllocation[] proposal = [new(a.Identity, 1000 + shift), new(b.Identity, 1000 - shift)];
+        var check = ContributionQualityValidator.Evaluate([largest, a, b], reference, proposal);
+        Assert.Equal(accepted, check.Accepted);
+        if (!accepted) Assert.Contains("geográfica", check.Explanation);
+        Assert.True(ContributionQualityValidator.Evaluate([largest with { GeographicExposures = null }, a, b], reference, proposal).Accepted);
     }
 
     [Fact]
