@@ -1,3 +1,15 @@
+export function buildIdentity(version: string, edgeSha = '') {
+  if (edgeSha && !/^[a-f0-9]{7,40}$/.test(edgeSha)) throw new Error('PRUMO_EDGE_SHA inválido.')
+  const suffix = edgeSha ? version.match(/-dev\.[1-9]\d*$/)?.[0] ?? '' : ''
+  const base = stableVersion(version.slice(0, version.length - suffix.length))
+  if (!base && version !== 'dev') throw new Error('PRUMO_VERSION inválida.')
+  return {
+    version: base ? base + suffix : 'dev',
+    edgeCommit: edgeSha.slice(0, 7),
+    checkUpdates: !edgeSha && !!base,
+  }
+}
+
 export function stableVersion(tag: string): string | null {
   return /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) ? tag.replace(/^v/, '') : null
 }

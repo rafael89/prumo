@@ -1,6 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stableVersion, isNewerVersion, fetchLatestStableTag } from './appVersion.ts'
+import { buildIdentity, stableVersion, isNewerVersion, fetchLatestStableTag } from './appVersion.ts'
+
+test('only stable builds check for updates, including when Edge matches a release', () => {
+  assert.deepEqual(buildIdentity('v1.8.0'), { version: '1.8.0', checkUpdates: true, edgeCommit: '' })
+  for (const version of ['1.8.0', '1.8.0-dev.3', 'dev']) {
+    assert.deepEqual(buildIdentity(version, 'abc1234abcd'), { version, checkUpdates: false, edgeCommit: 'abc1234' })
+  }
+  assert.equal(buildIdentity('dev').checkUpdates, false)
+  assert.throws(() => buildIdentity('1.8.0-dev.3'))
+  assert.throws(() => buildIdentity('1.8.0-dev.0', 'abc1234'))
+  assert.throws(() => buildIdentity('1.8.0', 'invalid'))
+})
 
 test('compares stable tags numerically and ignores equal or older versions', () => {
   assert.equal(isNewerVersion('v1.10.0', '1.9.9'), true)

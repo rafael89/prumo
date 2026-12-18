@@ -2,16 +2,11 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 import { execFileSync } from 'node:child_process'
-import { stableVersion, isNewerVersion } from './src/utils/appVersion.ts'
+import { buildIdentity, stableVersion, isNewerVersion } from './src/utils/appVersion.ts'
 
 function buildVersion(): string {
   const configured = process.env.PRUMO_VERSION?.trim()
-  if (configured) {
-    if (configured === 'dev') return 'dev'
-    const version = stableVersion(configured)
-    if (!version) throw new Error('PRUMO_VERSION deve ser uma tag estável (v1.2.3) ou dev.')
-    return version
-  }
+  if (configured) return configured
   try {
     const tags = execFileSync('git', ['tag', '--merged', 'HEAD', '--sort=-version:refname'], {
       cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
@@ -27,7 +22,9 @@ function buildVersion(): string {
 
 // https://vite.dev/config/
 export default defineConfig({
-  define: { 'import.meta.env.VITE_APP_VERSION': JSON.stringify(buildVersion()) },
+  define: {
+    'import.meta.env.VITE_APP_BUILD': JSON.stringify(buildIdentity(buildVersion(), process.env.PRUMO_EDGE_SHA)),
+  },
   plugins: [react(), tailwindcss()],
   server: {
     port: 5273,
