@@ -218,20 +218,3 @@ Defina `PRUMO_CHANNEL` no `.env` e execute os dois comandos acima para trocar de
 | `latest` (padrão) | Última versão estável publicada |
 | `edge` | Alterações da `main` que passaram pela CI |
 | `1.8.0` (exemplo) | Versão específica publicada, sem o prefixo `v` |
-
-Se você copiou um Compose anterior, atualize as três linhas `image` conforme o exemplo acima. Sem `PRUMO_CHANNEL`, o novo Compose ainda aceita `PRUMO_IMAGE_TAG`. No Compose do repositório, as variáveis `PRUMO_*_IMAGE` têm precedência para permitir deploy por digest.
-
-O rodapé de `edge` mostra a última versão estável presente no histórico e a contagem de commits posteriores, por exemplo `v1.7.0-dev.3`. Passe o cursor sobre Edge para ver o commit. Esse canal não consulta atualizações estáveis. Faça backup antes de mudar de canal, pois voltar a uma imagem anterior não desfaz migrações do banco.
-
-### Publicação
-
-O deploy automático usa `edge` e fixa as imagens pelo digest da publicação. No servidor de desenvolvimento, defina também `PRUMO_CHANNEL=edge` no `.env` para que execuções manuais do Compose usem o mesmo canal. Alterações apenas na documentação ou nos testes não geram imagens. Mudanças de backend também atualizam o frontend para manter a versão do rodapé em dia.
-
-Na transição para esse fluxo, o primeiro push da alteração na `main` cria as imagens `edge`. A tag Docker `latest` mantém o conteúdo anterior até a primeira publicação estável. Para publicar, escolha um commit da `main` que já inclua o novo workflow e use uma versão inédita:
-
-```sh
-git tag -a v1.8.0 -m "Release v1.8.0"
-git push origin v1.8.0
-```
-
-A CI testa e publica os três serviços com a versão numérica. Apenas a maior versão estável atualiza `latest`. Uma tag em um commit anterior não altera o deploy de `edge`. Para reconstruir todos os serviços de `edge`, execute o workflow CI manualmente na `main`.
