@@ -785,6 +785,30 @@ public sealed class DividendForecastTests
             });
     }
 
+    [Fact]
+    public async Task Single_extraordinary_dividend_uses_the_B3_date_and_position_from_the_analysis()
+    {
+        await using var db = CreateDb();
+        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 300, "PETR4");
+        var ct = TestContext.Current.CancellationToken;
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(new(2026, 11, 26)), 200));
+        db.PortfolioPositionQuantities.Add(new(portfolio.Id, asset.Id, LocalNoon(new(2026, 12, 8)), 300));
+        AddDistribution(db, asset, """
+            Remuneração extraordinária de R$ 15,60 bilhões, equivalente a R$ 1,21035949 por ação ordinária e preferencial,
+            integralmente sob a forma de dividendos intercalares. O pagamento será realizado em parcela única no dia
+            23 de dezembro de 2026 para os acionistas negociados na B3 (com data base em 07 de dezembro de 2026
+            e negociação ex-direitos a partir de 08 de dezembro de 2026) e a partir de 31 de dezembro de 2026 para os detentores de ADRs na NYSE.
+            """, LocalNoon(new(2026, 11, 23)), "Fato Relevante");
+        db.InvestmentEvents.Local.Single().AffectedAssets.Clear();
+        await db.SaveChangesAsync(ct);
+
+        var result = await new DividendForecastService(db).GetAsync(portfolio.Id, ct, new(2026, 12, 1));
+        var item = Assert.Single(result!.Items);
+        Assert.Equal(new DateOnly(2026, 12, 23), item.PaymentDate);
+        Assert.Equal(1.21035949m, Assert.Single(item.Components!).AmountPerShare);
+        Assert.Equal(242.07m, result.EstimatedMonthlyAmount);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -913,6 +937,28 @@ public sealed class DividendForecastTests
 
         Assert.Equal(10m, result!.EstimatedMonthlyAmount);
         Assert.Equal(paymentDate, Assert.Single(result.Items).PaymentDate);
+    }
+
+    [Fact]
+    public async Task Fii_payments_use_the_last_known_quantity_across_months_without_backfilling_earlier_dates()
+    {
+        await using var db = CreateDb();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 200, "XPLG11");
+        db.PortfolioPositionQuantities.AddRange(
+            new(portfolio.Id, asset.Id, LocalNoon(new(2026, 11, 26)), 193),
+            new(portfolio.Id, asset.Id, LocalNoon(new(2026, 12, 5)), 200));
+        AddAnalyzedFiiNotice(db, asset, 0.82m, new(2026, 11, 16), new(2026, 10, 30), LocalNoon(new(2026, 10, 30)));
+        AddAnalyzedFiiNotice(db, asset, 0.82m, new(2026, 12, 14), new(2026, 11, 30), LocalNoon(new(2026, 11, 30)));
+        await db.SaveChangesAsync(ct);
+
+        var service = new DividendForecastService(db);
+        var november = await service.GetAsync(portfolio.Id, ct, new(2026, 11, 1));
+        var december = await service.GetAsync(portfolio.Id, ct, new(2026, 12, 1));
+        var earlier = Assert.Single(november!.Items);
+        Assert.Equal(new DateOnly(2026, 11, 16), earlier.PaymentDate);
+        Assert.Null(earlier.EstimatedMonthlyAmount);
+        Assert.Equal(158.26m, december!.EstimatedMonthlyAmount);
     }
 
     [Fact]

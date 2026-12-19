@@ -51,6 +51,12 @@ public static partial class StockDividendNoticeParser
     [GeneratedRegex(@"\b(?:primeira|segunda|terceira|quarta|[1-9]\s*[ªa])\s+parcela\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InstallmentLabel();
 
+    [GeneratedRegex(@"\bparcela\s+única\s*,?\s*(?:a\s+ser\s+paga\s+)?(?:em|no\s+dia)\s+(?<date>" + Date + @")\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SingleInstallmentDate();
+
+    [GeneratedRegex(@"\b(?:ADRs?|NYSE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ForeignMarket();
+
     [GeneratedRegex(@"(?:no\s+valor\s+de|de)\s+R\$\s*(?<value>" + Amount + @")\s*(?:por\s+aç(?:ão|ao)[^.;]{0,75}?)?\s*,?\s*(?:será\s+paga|paga|com\s+pagamento)\s+(?:em|no\s+dia)\s+(?<date>" + Date + @")", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InstallmentPayment();
 
@@ -117,7 +123,9 @@ public static partial class StockDividendNoticeParser
         if (ticker is not { Length: 5 } || ticker[^1] is not ('3' or '4') || !CommonShareAmount().IsMatch(text)) return [];
         var labels = InstallmentLabel().Matches(text);
         var bases = ReadDates(BaseDatePattern().Matches(text));
-        if (labels.Count < 2 || bases.Length != 1) return [];
+        if (bases.Length != 1) return [];
+        if (labels.Count == 0) return ReadSingleDividend(text, bases[0]);
+        if (labels.Count < 2) return [];
         var hasWithholding = Withholding().IsMatch(text);
         var notices = new List<StockDividendNotice>();
         for (var i = 0; i < labels.Count; i++)
@@ -144,6 +152,21 @@ public static partial class StockDividendNoticeParser
                     type == StockDistributionType.Jcp ? amount : null, bases[0], type == StockDistributionType.Jcp && hasWithholding);
         }
         return notices.Distinct().ToArray();
+    }
+
+    private static IReadOnlyList<StockDividendNotice> ReadSingleDividend(string text, DateOnly baseDate)
+    {
+        var payments = SingleInstallmentDate().Matches(text);
+        if (payments.Count == 0) return [];
+        // Leave ambiguous foreign schedules to the analysis summary.
+        if (ForeignMarket().IsMatch(text) && !text.Contains("B3", StringComparison.OrdinalIgnoreCase)) return [];
+        var dates = ReadDates(payments.Concat(PaymentDatePattern().Matches(text)));
+        if (dates.Length != 1 || dates[0] < baseDate) return [];
+        var types = DistributionTypePattern().Matches(text).Select(x => ReadType(x.Value)).Distinct().ToArray();
+        if (types is not [StockDistributionType.Dividend]) return [];
+        var amounts = PerShareAfterAmount().Matches(text).Concat(PerShareBeforeAmount().Matches(text))
+            .Select(x => ParseAmount(x.Groups["value"].Value)).Distinct().ToArray();
+        return amounts is [decimal amount] ? [new(amount, dates[0], BaseDate: baseDate)] : [];
     }
 
     private static StockDistributionType ReadType(string label)

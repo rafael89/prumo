@@ -5,6 +5,18 @@ namespace Prumo.Domain.Tests;
 
 public sealed class StockDividendNoticeParserTests
 {
+    [Theory]
+    [InlineData("Parcela única em 23/12/2026 para ADRs na NYSE.")]
+    [InlineData("Parcela única em 23/12/2026. Pagamento em 24/12/2026.")]
+    [InlineData("Parcela única em 23/12/2026, incluindo JCP.")]
+    [InlineData("Parcela única em 23/12/2026. Valor anterior de R$ 0,80 por ação.")]
+    [InlineData("Parcela única em 01/12/2026.")]
+    public void Rejects_ambiguous_or_inconsistent_single_installments(string terms)
+    {
+        var text = $"Dividendos de R$ 1,20 por ação ordinária e preferencial. Data-base: 07/12/2026. {terms}";
+        Assert.Empty(StockDividendNoticeParser.ParseInstallments(text, "PETR4"));
+    }
+
     [Fact]
     public void Reads_dividends_and_net_jcp_with_a_shared_payment_date()
     {
