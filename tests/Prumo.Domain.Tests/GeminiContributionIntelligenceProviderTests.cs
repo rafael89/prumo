@@ -56,7 +56,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
         {
             ApiKey = "test-key",
             Model = "gemini-3.5-flash-lite",
-            ContributionModel = "gemini-4-hydrogen",
+            ContributionModel = "gemini-4-helium",
             FallbackModel = "gemini-3.1-flash-lite"
         });
         var time = new ImmediateTimeProvider();
@@ -65,10 +65,10 @@ public sealed class GeminiContributionIntelligenceProviderTests
         var result = await provider.ProposeAllocationAsync(Guid.NewGuid(), 100m, Array.Empty<ContributionCandidate>(), Array.Empty<ContributionScenarioOption>(), ct: TestContext.Current.CancellationToken);
 
         Assert.Equal("gemini-3.5-flash-lite", result.Metadata.Model);
-        Assert.Equal("gemini-4-hydrogen", result.Metadata.ConfiguredModel);
+        Assert.Equal("gemini-4-helium", result.Metadata.ConfiguredModel);
         Assert.Equal("gemini-3.5-flash-lite", result.Metadata.FallbackModel);
         Assert.True(result.Metadata.UsedFallback);
-        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent", httpHandler.Requests[0].RequestUri!.ToString());
+        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-helium:generateContent", httpHandler.Requests[0].RequestUri!.ToString());
         Assert.Equal(4, httpHandler.Requests.Count);
         Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", httpHandler.Requests[3].RequestUri!.ToString());
         Assert.Equal(Enumerable.Repeat(TimeSpan.FromSeconds(15), 2), time.Delays);
@@ -77,7 +77,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
     }
 
     [Theory]
-    [InlineData("gemini-4-hydrogen", "gemini-4-hydrogen")]
+    [InlineData("gemini-4-helium", "gemini-4-helium")]
     [InlineData("  ", "gemini-3.5-flash-lite")]
     public async Task Review_uses_contribution_model_and_thinking_medium(string configured, string expected)
     {
@@ -108,7 +108,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
         using var http = new HttpClient(handler);
         var provider = new GeminiContributionIntelligenceProvider(http, Options.Create(new AiProviderOptions
         {
-            ApiKey = "test", ContributionModel = "gemini-4-hydrogen",
+            ApiKey = "test", ContributionModel = "gemini-4-helium",
             Model = "gemini-3.5-flash-lite", FallbackModel = "gemini-3.1-flash-lite"
         }), new ImmediateRateLimiter(), new ImmediateTimeProvider());
 
@@ -118,7 +118,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
         Assert.Equal("gemini-3.1-flash-lite", result.Metadata.Model);
         Assert.Equal(result.Metadata.Model, result.Metadata.FallbackModel);
         Assert.Equal(7, handler.Requests.Count);
-        Assert.All(handler.Requests.Take(3), r => Assert.Contains("/gemini-4-hydrogen:", r.RequestUri!.AbsolutePath));
+        Assert.All(handler.Requests.Take(3), r => Assert.Contains("/gemini-4-helium:", r.RequestUri!.AbsolutePath));
         Assert.All(handler.Requests.Skip(3).Take(3), r => Assert.Contains("/gemini-3.5-flash-lite:", r.RequestUri!.AbsolutePath));
         Assert.Contains("/gemini-3.1-flash-lite:", handler.Requests.Last().RequestUri!.AbsolutePath);
     }
@@ -131,7 +131,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
         using var http = new HttpClient(handler);
         var provider = new GeminiContributionIntelligenceProvider(http, Options.Create(new AiProviderOptions
         {
-            ApiKey = "test", ContributionModel = "gemini-4-hydrogen", FallbackModel = "fallback"
+            ApiKey = "test", ContributionModel = "gemini-4-helium", FallbackModel = "fallback"
         }), new ImmediateRateLimiter());
         http.Timeout = TimeSpan.FromSeconds(1);
 

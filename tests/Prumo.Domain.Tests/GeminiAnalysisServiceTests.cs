@@ -265,7 +265,7 @@ public sealed class GeminiAnalysisServiceTests
 
     private static GeminiAnalysisService CreateService(HttpMessageHandler handler, int timeoutSeconds = 5) => new(
         new HttpClient(handler),
-        Options.Create(new AiProviderOptions { ApiKey = "test-key", Model = "gemini-2.5-flash-lite", ContributionModel = "gemini-4-hydrogen", TimeoutSeconds = timeoutSeconds }),
+        Options.Create(new AiProviderOptions { ApiKey = "test-key", Model = "gemini-2.5-flash-lite", ContributionModel = "gemini-4-helium", TimeoutSeconds = timeoutSeconds }),
         new AiAnalysisValidator(),
         NullLogger<GeminiAnalysisService>.Instance, new ImmediateTimeProvider());
 
