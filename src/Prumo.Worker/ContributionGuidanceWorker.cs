@@ -115,11 +115,11 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 reviewResolution.ReviewAccepted ? review : null, contextAsOf);
                             if (conclusion == "Allocation")
                             {
-                                // Only publish verifiable effects when there is no supported investment thesis.
+                                var comparison = ContributionFinancialContext.QualitativeComparison(finalReason);
                                 var impact = finalProjection.Impact;
                                 var tickers = string.Join(", ", finalProjection.ProposedAllocation.Select(a => a.Ticker));
                                 var culture = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
-                                finalReason = string.Create(culture,
+                                finalReason = (comparison.Length == 0 ? "" : comparison + " ") + string.Create(culture,
                                     $"Com {tickers}, a maior posição passaria de {impact.LargestPositionWeightBefore:F2}% para {impact.LargestPositionWeightAfter:F2}% da carteira.");
                                 foreach (var group in finalAllocations.GroupBy(a => workItem.Candidates.Single(c => c.CandidateKey == a.Key).AssetClass))
                                 {
@@ -138,8 +138,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             var proposalEvents = EventCount(false);
                             var reviewEvents = EventCount(true);
                             var proposalMetrics = intelligence.Sum(x => x.MetricEvidence.Count);
-                            var reviewMetrics = intelligence.Sum(x => ContributionFinancialContext.PromptMetrics(x, contextAsOf,
-                                concise: !initialProjection.ProposedAllocation.Any(a => a.CandidateKey == x.CandidateKey.Value)).Count());
+                            var reviewMetrics = proposalMetrics;
                             guidance.UpdateIntelligence(finalMetadata.Provider, finalMetadata.Model, proposal.Availability.ToString(), finalReason, JsonSerializer.Serialize(new
                             {
                                 engineVersion = finalMetadata.EngineVersion,
@@ -207,12 +206,15 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 reviewEventCount = reviewEvents,
                                 storagePayloadLimited = false,
                                 proposalContextLimited = ContextLimited(proposalEvents, false),
-                                reviewContextLimited = reviewMetrics < proposalMetrics || ContextLimited(reviewEvents, true),
+                                reviewContextLimited = ContextLimited(reviewEvents, true),
                                 reviewDecision = review?.Decision ?? "unavailable",
                                 reviewOutcome = reviewResolution.Outcome,
                                 reviewAccepted = reviewResolution.ReviewAccepted,
                                 reviewReason = review?.Reason,
-                                reviewConsiderations = review?.Considerations ?? Array.Empty<string>(),
+                                reviewConsiderations = (review?.Considerations ?? Array.Empty<string>())
+                                    .Select(t => conclusion == "Allocation" ? ContributionFinancialContext.QualitativeComparison(t) : t)
+                                    .Where(t => !string.IsNullOrWhiteSpace(t) && !finalReason.Contains(t, StringComparison.OrdinalIgnoreCase))
+                                    .Distinct(),
                                 reviewWarning = reviewResolution.Warning,
                                 reviewProvider = review?.Metadata.Provider,
                                 reviewModel = review?.Metadata.Model,

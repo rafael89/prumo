@@ -3,15 +3,58 @@ using Prumo.Domain.Enums;
 namespace Prumo.Application.Contributions;
 
 public sealed record FinancialObservation(string Metric, DateOnly Date, decimal Value, FinancialPeriodType Period,
-    string Unit, string? Currency, DateTimeOffset KnownAt, string Source);
+    string Unit, string? Currency, DateTimeOffset KnownAt, string Source)
+{
+    public string Basis { get; init; } = "Unspecified";
+    public bool Extraordinary { get; init; }
+    public DateOnly? BaseDate { get; init; }
+}
 public sealed record FinancialTrend(string Metric, DateOnly PreviousDate, DateOnly Date, decimal Previous, decimal Current,
     decimal? ChangePercent, string Unit, string? Currency, string Period, string Source, int Direction);
 public sealed record RelativeMultiple(string Metric, DateOnly? Date, decimal Value, decimal? HistoricalMedian,
     int HistoricalMonths, decimal? PeerMedian, int Peers, string Source, DateOnly? NavDate = null);
-public sealed record DistributionHistory(int Months, decimal? AnnualPerShare, decimal? YieldPercent, DateOnly? PriceDate);
+public sealed record DistributionHistory(int Months, decimal? AnnualPerShare, decimal? YieldPercent, DateOnly? PriceDate)
+{
+    public string Kind { get; init; } = "Income";
+    public string Basis { get; init; } = "Unspecified";
+    public bool Extraordinary { get; init; }
+    public int Payments { get; init; }
+    public DateOnly? First { get; init; }
+    public DateOnly? Last { get; init; }
+    public decimal? ObservedPerShare { get; init; }
+    public decimal? Mean { get; init; }
+    public decimal? Median { get; init; }
+    public decimal? LastVsFirstPercent { get; init; }
+    public decimal? ReferencePrice { get; init; }
+    public decimal? IndicativeYieldPercent { get; init; }
+    public string[] Sources { get; init; } = [];
+
+    public DistributionHistory WithIndicativePrice(decimal? price) =>
+        AnnualPerShare is > 0 && PriceDate == null && price > 0 && !Extraordinary
+        ? this with { ReferencePrice = price, IndicativeYieldPercent = decimal.Round(AnnualPerShare.Value / price.Value * 100, 2) }
+        : this;
+}
 public sealed record ContributionFinancialHistory(IReadOnlyList<FinancialTrend> Trends, IReadOnlyList<RelativeMultiple> Multiples,
     DistributionHistory? Distributions = null)
 {
+    public DistributionHistory[] OtherDistributions { get; init; } = [];
+    public IEnumerable<DistributionHistory> Payments() => Distributions == null ? OtherDistributions : OtherDistributions.Prepend(Distributions);
+
+    public sealed record IncomeImpact(string Kind, string Basis, int Months, decimal PerShare, decimal Total);
+
+    public IncomeImpact[] HistoricalIncome(decimal amount, decimal? unitPrice)
+    {
+        if (unitPrice is not > 0 || amount <= 0 || amount % unitPrice.Value != 0) return [];
+        var units = amount / unitPrice.Value;
+        return Payments().Where(d => !d.Extraordinary && d.Months is > 0 and <= 12
+                && (d.ObservedPerShare ?? d.AnnualPerShare) > 0)
+            .Select(d =>
+            {
+                var value = d.ObservedPerShare ?? d.AnnualPerShare!.Value;
+                return new IncomeImpact(d.Kind, d.Basis, d.Months, value, decimal.Round(units * value, 2));
+            }).ToArray();
+    }
+
     // Only corroborated trends affect ranking. A lower multiple alone cannot outweigh deterioration.
     public int TrendSignal => Trends.Where(t => t.Metric is not ("Cash" or "NetAssetValue")).Sum(t => t.Direction) switch
     {
@@ -41,7 +84,21 @@ public static class ContributionFinancialHistoryCalculator
         DateTimeOffset asOf, decimal? positionPrice = null, DateOnly? lastCorporateAction = null)
     {
         var today = DateOnly.FromDateTime(asOf.UtcDateTime);
-        var points = observations.Where(x => x.Date <= today && x.KnownAt <= asOf)
+        var observed = observations.Where(x => x.Date <= today && x.KnownAt <= asOf).ToArray();
+        var month = new DateOnly(today.Year, today.Month, 1);
+        var payments = observed.Where(x => x.Metric is "DistributionPerShare" or "Dividend" or "Jcp"
+                && x.Date >= month.AddYears(-1) && x.Date < month && x.Currency == "BRL" && x.Unit is "currency" or "value"
+                && x.Value > 0 && !(x.Date < lastCorporateAction) && !(x.BaseDate < lastCorporateAction))
+            .GroupBy(x => (x.Metric, Reference: x.BaseDate ?? x.Date, HasBase: x.BaseDate.HasValue))
+            .Where(g => g.Select(x => x.Date).Distinct().Count() == 1)
+            .SelectMany(g => g)
+            .GroupBy(x => (x.Metric, x.Date))
+            // Repeated notices count once. Conflicting amounts or tax bases cannot be summed safely.
+            .Where(g => g.Select(x => (x.Value, x.Basis)).Distinct().Count() == 1)
+            .Select(g => g.OrderByDescending(x => x.Extraordinary).ThenByDescending(x => x.KnownAt).First())
+            .ToArray();
+        var points = observed.Where(x => x.Metric is not ("Dividend" or "Jcp") &&
+                (x.Metric != "DistributionPerShare" || !x.Extraordinary))
             .GroupBy(x => (x.Metric, x.Date, x.Period))
             .Select(g => new { Point = g.OrderByDescending(x => x.KnownAt).ThenBy(x => x.Source, StringComparer.Ordinal).First(),
                 Conflict = g.Select(x => (x.Value, x.Unit, x.Currency)).Distinct().Skip(1).Any() })
@@ -76,7 +133,31 @@ public static class ContributionFinancialHistoryCalculator
                 current.Unit, current.Currency, current.Period.ToString(), current.Source, direction));
         }
 
-        DistributionHistory? distributions = null;
+        var close = points.FirstOrDefault(x => x.Point.Metric == "Close");
+        var reference = close is { Conflict: false, Point.Currency: "BRL", Point.Value: > 0 }
+            && today.DayNumber - close.Point.Date.DayNumber <= 35 && !(close.Point.Date < lastCorporateAction) ? close.Point : null;
+        var summaries = payments.GroupBy(x => (x.Metric, x.Basis, x.Extraordinary)).Select(g =>
+        {
+            var entries = g.OrderBy(x => x.Date).ToArray();
+            var amounts = entries.Select(x => x.Value).Order().ToArray();
+            var n = amounts.Length;
+            var months = entries.Select(x => (x.Date.Year, x.Date.Month)).Distinct().Count();
+            var total = amounts.Sum();
+            var annual = months == 12 && !g.Key.Extraordinary ? total : (decimal?)null;
+            var price = reference?.Date >= entries[^1].Date ? reference : null;
+            var summary = new DistributionHistory(months, annual,
+                price != null && annual.HasValue ? decimal.Round(annual.Value / price.Value * 100, 2) : null, price?.Date)
+            {
+                Kind = g.Key.Metric == "DistributionPerShare" ? "Income" : g.Key.Metric,
+                Basis = g.Key.Basis, Extraordinary = g.Key.Extraordinary, Payments = n,
+                First = entries[0].Date, Last = entries[^1].Date, ObservedPerShare = total,
+                Mean = decimal.Round(total / n, 8), Median = (amounts[(n - 1) / 2] + amounts[n / 2]) / 2,
+                LastVsFirstPercent = n > 1 ? decimal.Round((entries[^1].Value / entries[0].Value - 1) * 100, 2) : null,
+                ReferencePrice = price?.Value, Sources = entries.Select(x => x.Source).Distinct().ToArray()
+            };
+            return close == null ? summary.WithIndicativePrice(positionPrice) : summary;
+        }).ToArray();
+        var distributions = summaries.FirstOrDefault(x => x.Kind == "Income" && !x.Extraordinary);
         if (type == AssetType.Fii)
         {
             var nav = clean["NAVPerShare"].Where(x => x.Value > 0 && x.Currency == "BRL"
@@ -94,18 +175,6 @@ public static class ContributionFinancialHistoryCalculator
             var quote = points.FirstOrDefault(x => x.Point.Metric == "Close");
             var validPrice = quote is { Conflict: false } && quote.Point.Currency == "BRL"
                 && today.DayNumber - quote.Point.Date.DayNumber <= 35 && quote.Point.Value > 0 && !(quote.Point.Date < lastCorporateAction);
-            var month = new DateOnly(today.Year, today.Month, 1);
-            var payments = clean["DistributionPerShare"].Where(x => x.Date >= month.AddYears(-1) && x.Date < month
-                    && x.Currency == "BRL" && x.Value > 0 && !(x.Date < lastCorporateAction))
-                .GroupBy(x => (x.Date.Year, x.Date.Month)).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
-            if (payments.Length > 0)
-            {
-                decimal? annual = payments.Length == 12 ? payments.Sum(x => x.Value) : null;
-                var priced = validPrice && quote!.Point.Date >= payments.Max(x => x.Date);
-                distributions = new(payments.Length, annual,
-                    priced && annual.HasValue ? decimal.Round(annual.Value / quote!.Point.Value * 100, 2) : null,
-                    priced ? quote!.Point.Date : null);
-            }
             if (last is { Conflict: false } && nav.FirstOrDefault() == last.Point && Fresh(last.Point))
             {
                 var dated = validPrice && quote!.Point.Date >= last.Point.Date;
@@ -118,7 +187,7 @@ public static class ContributionFinancialHistoryCalculator
                 }
             }
         }
-        return new(trends, multiples, distributions);
+        return new(trends, multiples, distributions) { OtherDistributions = summaries.Where(x => x != distributions).ToArray() };
     }
 
     private static RelativeMultiple CompareHistory(FinancialObservation current, IEnumerable<FinancialObservation> series)

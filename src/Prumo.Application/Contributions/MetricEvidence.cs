@@ -23,6 +23,10 @@ public sealed record MetricEvidence(
     string? SourceReference,
     decimal? Confidence)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? OriginalMetric { get; init; }
+    public FinancialPeriodType? OriginalPeriod { get; init; }
+    public string? Exclusion { get; init; }
     public int? SourceVersion { get; init; }
 }
 
@@ -110,23 +114,36 @@ public static class MetricEvidenceResolver
             .GroupBy(x => (Dataset: x.SourceReference.Split('#')[0], x.ReferenceDate))
             .SelectMany(group => group.Where(x => x.SourceVersion == group.Max(y => y.SourceVersion)))
             .Select(x => x.Id.ToString()).ToHashSet();
+        return ResolveFacts(asset.Ticker, evidence, currentOfficialIds);
+    }
+
+    public static MetricEvidenceSet ResolveFacts(string ticker, IEnumerable<MetricEvidence> facts, IReadOnlySet<string>? official = null)
+    {
+        var evidence = facts.Select(f => FinancialFactSemantics.Interpret(ticker, f)).ToArray();
+        var currentOfficialIds = official ?? evidence.Where(f => f.SourceType == MetricEvidenceSourceType.OfficialStructured)
+            .GroupBy(f => (f.SourceReference?.Split('#')[0], f.ReferenceDate))
+            .SelectMany(g => g.Where(f => f.SourceVersion == g.Max(x => x.SourceVersion)))
+            .Select(f => f.SourceId!).ToHashSet();
         return new(evidence.GroupBy(x => x.Metric, StringComparer.OrdinalIgnoreCase)
             .Select(group => ResolveMetric(group, currentOfficialIds)).OrderBy(x => x.Metric, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
     private static MetricEvidenceResolution ResolveMetric(IGrouping<string, MetricEvidence> group, IReadOnlySet<string> currentOfficialIds)
     {
-        var ordered = group.OrderByDescending(x => x.ReferencePeriod ?? x.ReferenceDate ?? DateOnly.MinValue)
+        var ordered = group.OrderBy(x => x.Exclusion != null).ThenByDescending(x => x.ReferencePeriod ?? x.ReferenceDate ?? DateOnly.MinValue)
             .ThenBy(x => x.PeriodType switch { FinancialPeriodType.Annual => 0, FinancialPeriodType.Ttm => 1, FinancialPeriodType.Quarterly => 2, FinancialPeriodType.PointInTime => 3, _ => 4 })
+            .ThenBy(x => FinancialFactSemantics.Precision(x))
             .ThenByDescending(x => x.SourceVersion)
             .ThenByDescending(x => x.ExtractedAt ?? x.ObservedAt ?? DateTimeOffset.MinValue)
             .ThenByDescending(x => x.Confidence ?? 0).ToArray();
         if (ordered.Length == 0) return new(group.Key, null, Array.Empty<MetricEvidence>(), MetricEvidenceResolutionStatus.Unavailable);
         var selected = ordered.FirstOrDefault(x => x.SourceType != MetricEvidenceSourceType.OfficialStructured
             || currentOfficialIds.Contains(x.SourceId!));
-        if (selected is null) return new(group.Key, null, ordered, MetricEvidenceResolutionStatus.Unavailable);
-        var sameObservation = ordered.Where(x => x.ReferenceDate == selected.ReferenceDate && x.ReferencePeriod == selected.ReferencePeriod && x.PeriodType == selected.PeriodType).ToArray();
-        var differentValues = sameObservation.Select(x => (x.Value, x.Unit, x.Currency)).Distinct().Count() > 1;
+        if (selected is null || selected.Exclusion != null) return new(group.Key, null, ordered, MetricEvidenceResolutionStatus.Unavailable, selected?.Exclusion);
+        var sameObservation = ordered.Where(x => x.Exclusion == null && x.ReferenceDate == selected.ReferenceDate && x.ReferencePeriod == selected.ReferencePeriod && x.PeriodType == selected.PeriodType).ToArray();
+        var differentValues = sameObservation.Any(x => x.Unit != selected.Unit || x.Currency != selected.Currency ||
+            x.Value != selected.Value && (FinancialFactSemantics.Precision(x) <= FinancialFactSemantics.Precision(selected)
+                || Math.Abs(x.Value - selected.Value) >= FinancialFactSemantics.Precision(x) / 2));
         var sameOfficialDataset = sameObservation.All(x => x.SourceType == MetricEvidenceSourceType.OfficialStructured)
             && sameObservation.Select(x => x.SourceReference?.Split('#')[0]).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1;
         var conflict = differentValues && !sameOfficialDataset;
@@ -189,15 +206,14 @@ public static class MetricApplicabilityResolver
     public static MetricApplicability For(string metric, AssetType assetType, FundType fundType)
     {
         if (assetType == AssetType.Stock)
-            return FiiFundFinancialMetrics.Contains(metric, StringComparer.OrdinalIgnoreCase) || metric.Equals("DistributionPerShare", StringComparison.OrdinalIgnoreCase)
+            return metric is "NetAssetValue" or "NAVPerShare" || metric.Equals("DistributionPerShare", StringComparison.OrdinalIgnoreCase)
                 ? MetricApplicability.NotApplicable
                 : MetricApplicability.Available;
         if (assetType == AssetType.Fii)
         {
+            if (metric is "PriceBook" or "DistributionPerShare" or "DividendYield" || FiiFundFinancialMetrics.Contains(metric, StringComparer.OrdinalIgnoreCase)) return MetricApplicability.Available;
             if (StockMetrics.Contains(metric, StringComparer.OrdinalIgnoreCase)) return MetricApplicability.NotApplicable;
             if (metric == "DividendYield" || ValuationMetrics.Contains(metric, StringComparer.OrdinalIgnoreCase)) return MetricApplicability.NotApplicable;
-            if (FiiFundFinancialMetrics.Contains(metric, StringComparer.OrdinalIgnoreCase))
-                return fundType == FundType.Brick ? MetricApplicability.Available : MetricApplicability.NotApplicable;
         }
         return MetricApplicability.Unavailable;
     }
@@ -209,8 +225,8 @@ public static class MetricApplicabilityResolver
             CandidateIntelligenceDimension.FinancialFundamental => assetType == AssetType.Fii
                 ? FiiFundFinancialMetrics
                 : StockMetrics,
-            CandidateIntelligenceDimension.Valuation => ValuationMetrics,
-            CandidateIntelligenceDimension.IncomeDistributions => assetType == AssetType.Fii && fundType == FundType.Brick
+            CandidateIntelligenceDimension.Valuation => assetType == AssetType.Fii ? ["PriceBook"] : ValuationMetrics,
+            CandidateIntelligenceDimension.IncomeDistributions => assetType == AssetType.Fii
                 ? new[] { "DistributionPerShare" }
                 : new[] { "DividendYield" },
             _ => Array.Empty<string>()
@@ -221,7 +237,7 @@ public static class MetricApplicabilityResolver
         var byName = evidence.Metrics.ToDictionary(x => x.Metric, StringComparer.OrdinalIgnoreCase);
         var states = applicable.Select(metric =>
         {
-            if (!byName.TryGetValue(metric, out var resolution) || resolution.Canonical is null) return (metric, state: MetricApplicability.Unavailable, observed: (DateTimeOffset?)null);
+            if (!byName.TryGetValue(metric, out var resolution) || resolution.Status != MetricEvidenceResolutionStatus.Resolved || resolution.Canonical is null || resolution.Canonical.ReferencePeriod > DateOnly.FromDateTime(now.UtcDateTime) || resolution.Canonical.ObservedAt > now || resolution.Canonical.ExtractedAt > now) return (metric, state: MetricApplicability.Unavailable, observed: (DateTimeOffset?)null);
             var state = CandidateFreshnessPolicy.Evaluate(metric, resolution.Canonical.ReferenceDate, resolution.Canonical.ReferencePeriod, resolution.Canonical.PeriodType, resolution.Canonical.ObservedAt, now);
             return (metric, state, observed: resolution.Canonical.ObservedAt ?? resolution.Canonical.ExtractedAt);
         }).ToArray();

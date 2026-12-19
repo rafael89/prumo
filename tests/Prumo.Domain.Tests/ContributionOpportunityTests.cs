@@ -112,4 +112,18 @@ public sealed class ContributionOpportunityTests
         Assert.Equal(4500, Assert.Single(valid.FinalAllocations).Amount);
         Assert.True(valid.QualityCheck!.DeviationDifference > 0);
     }
+
+    [Fact]
+    public void Review_can_replace_the_entire_stock_proposal_with_an_overweight_fund()
+    {
+        var candidates = Portfolio();
+        var review = new AllocationReview("Revise", [new(candidates[1].CandidateKey, 4500)],
+            "BBB11 amplia o desvio das metas. A cobertura da renda favorece BBB11 frente a AAA3.",
+            [], ContributionIntelligenceAvailability.IntelligenceAvailable, Metadata);
+        var result = AllocationReviewResolver.Resolve([new(candidates[0].Identity, 4500)], review, 4500, candidates);
+        Assert.True(result.ReviewAccepted);
+        var allocation = Assert.Single(result.FinalAllocations);
+        Assert.Equal(candidates[1].CandidateKey, allocation.Key);
+        Assert.Equal(4500m, allocation.Amount);
+    }
 }

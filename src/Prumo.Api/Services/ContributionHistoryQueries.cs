@@ -15,7 +15,7 @@ internal static class ContributionHistoryQueries
         var eligible = candidates.Where(c => !c.HasBlock && c.ClassBudget > 0 && c.AssetType is AssetType.Stock or AssetType.Fii).ToArray();
         var stocks = eligible.Where(c => c.AssetType == AssetType.Stock).Select(c => c.AssetId).ToArray();
         var funds = eligible.Where(c => c.AssetType == AssetType.Fii).ToDictionary(c => c.AssetId, c => c.Ticker);
-        var fundIds = funds.Keys.ToArray();
+        var assetIds = eligible.Select(c => c.AssetId).ToArray();
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var from = today.AddYears(-3).AddMonths(-4);
         var series = eligible.ToDictionary(x => x.AssetId, _ => new List<FinancialObservation>());
@@ -44,10 +44,16 @@ internal static class ContributionHistoryQueries
             var facts = await db.DocumentFinancialFacts.AsNoTracking()
                 .Where(x => stocks.Contains(x.AssetId) && x.ReferencePeriod >= from && x.ReferencePeriod <= today
                     && x.ExtractedAt <= now && x.Document!.PublishedAt <= now)
-                .Select(x => new { x.AssetId, x.Metric, x.ReferencePeriod, x.Value, x.PeriodType, x.Unit, x.Currency, x.ExtractedAt })
+                .Select(x => new { x.AssetId, x.Metric, x.ReferencePeriod, x.Value, x.PeriodType, x.Unit, x.Currency, x.ExtractedAt, x.Evidence })
                 .ToListAsync(ct);
             foreach (var f in facts)
-                series[f.AssetId].Add(new(f.Metric.ToString(), f.ReferencePeriod, f.Value, f.PeriodType, f.Unit, f.Currency, f.ExtractedAt, "Document"));
+            {
+                var fact = FinancialFactSemantics.Interpret(assets[f.AssetId].Ticker, new(f.Metric.ToString(), f.Value,
+                    f.Unit, f.Currency, f.ReferencePeriod, f.ReferencePeriod, f.PeriodType, null, f.ExtractedAt,
+                    MetricEvidenceSourceType.Document, null, f.Evidence, null));
+                if (fact.Exclusion == null && fact.PeriodType is { } period && fact.Metric == f.Metric.ToString())
+                    series[f.AssetId].Add(new(fact.Metric, f.ReferencePeriod, f.Value, period, f.Unit, f.Currency, f.ExtractedAt, "Document"));
+            }
 
             var ratios = await db.AssetValuationSnapshots.AsNoTracking()
                 .Where(x => stocks.Contains(x.AssetId) && x.ReferenceDate >= from && x.ReferenceDate <= today && x.ObservedAt <= now)
@@ -65,33 +71,51 @@ internal static class ContributionHistoryQueries
             }
         }
 
-        if (fundIds.Length > 0)
+        if (assetIds.Length > 0)
         {
-            actions = await db.AssetCorporateActions.AsNoTracking().Where(x => fundIds.Contains(x.AssetId) && x.EffectiveDate <= today)
+            actions = await db.AssetCorporateActions.AsNoTracking().Where(x => assetIds.Contains(x.AssetId) && x.EffectiveDate <= today)
                 .GroupBy(x => x.AssetId).Select(g => new { Id = g.Key, Date = g.Max(x => x.EffectiveDate) })
                 .ToDictionaryAsync(x => x.Id, x => x.Date, ct);
-            var prices = await db.AssetPrices.AsNoTracking().Where(x => fundIds.Contains(x.AssetId) && x.Currency == "BRL"
+            var prices = await db.AssetPrices.AsNoTracking().Where(x => assetIds.Contains(x.AssetId) && x.Currency == "BRL"
                     && x.PriceDate >= from && x.PriceDate <= today && x.FetchedAt <= now)
                 .Select(x => new { x.AssetId, x.PriceDate, x.Close, x.FetchedAt }).ToListAsync(ct);
             foreach (var price in prices)
                 series[price.AssetId].Add(new("Close", price.PriceDate, price.Close, FinancialPeriodType.PointInTime,
                     "currency", "BRL", price.FetchedAt, "LocalPrice"));
 
-            var notices = await db.Documents.AsNoTracking().Where(x => fundIds.Contains(x.AssetId)
+            var notices = await db.Documents.AsNoTracking().Where(x => assetIds.Contains(x.AssetId)
                     && x.PublishedAt <= now && x.PublishedAt >= now.AddMonths(-16))
-                .Select(x => new { x.AssetId, x.SourceCategory, x.SourceType, x.PublishedAt,
+                .Select(x => new { x.Id, x.AssetId, x.SourceCategory, x.SourceType, x.PublishedAt,
                     Summary = db.DocumentAnalyses.Where(a => a.DocumentId == x.Id && a.CreatedAt <= now)
                         .OrderByDescending(a => a.CreatedAt).Select(a => a.Summary).FirstOrDefault() })
                 .ToListAsync(ct);
-            var payments = notices.Where(x => x.Summary != null && !x.Summary.Contains("amortiza", StringComparison.OrdinalIgnoreCase)
-                    && FiiDistributionNoticeParser.IsNotice(x.SourceCategory, x.SourceType))
-                .Select(x => new { x.AssetId, x.PublishedAt, Notice = FiiDistributionNoticeParser.Parse("", funds[x.AssetId], x.Summary) })
-                .Where(x => x.Notice is not null && x.Notice.PaymentDate <= today)
-                .GroupBy(x => (x.AssetId, x.Notice!.PaymentDate.Year, x.Notice.PaymentDate.Month))
-                .SelectMany(g => g.Where(x => x.PublishedAt == g.Max(a => a.PublishedAt)));
-            foreach (var p in payments)
-                series[p.AssetId].Add(new("DistributionPerShare", p.Notice!.PaymentDate, p.Notice.AmountPerUnit,
-                    FinancialPeriodType.PointInTime, "currency", "BRL", p.PublishedAt, "FNet"));
+            foreach (var doc in notices)
+            {
+                if (doc.Summary is not { } summary || System.Text.RegularExpressions.Regex.IsMatch(summary,
+                    @"(?i)amortiza|restitui|devolução de capital|cancelad|suspens|não haverá|US\$")) continue;
+                var ticker = assets[doc.AssetId].Ticker;
+                if (System.Text.RegularExpressions.Regex.Matches(summary, @"\b[A-Z]{4}\d{1,2}\b")
+                    .Any(m => !m.Value.Equals(ticker, StringComparison.OrdinalIgnoreCase))) continue;
+                var extra = System.Text.RegularExpressions.Regex.IsMatch(summary, @"(?i)extraordin|não recorrente|especial\b");
+                void AddPayment(string kind, DateOnly date, decimal value, DateOnly? basisDate, string basis)
+                {
+                    if (date <= today && !(basisDate > date) && value > 0)
+                        series[doc.AssetId].Add(new(kind, date, value, FinancialPeriodType.PointInTime, "currency", "BRL",
+                            doc.PublishedAt, doc.Id.ToString()) { Basis = basis, Extraordinary = extra, BaseDate = basisDate });
+                }
+                if (funds.ContainsKey(doc.AssetId))
+                {
+                    if (FiiDistributionNoticeParser.IsNotice(doc.SourceCategory, doc.SourceType)
+                        && FiiDistributionNoticeParser.Parse("", ticker, summary) is { } notice)
+                        AddPayment("DistributionPerShare", notice.PaymentDate, notice.AmountPerUnit, notice.BaseDate, "Unspecified");
+                }
+                else if (summary.Contains("dividendo", StringComparison.OrdinalIgnoreCase)
+                    || summary.Contains("JCP", StringComparison.OrdinalIgnoreCase) || summary.Contains("capital próprio", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var notice in StockDividendNoticeParser.ParseAll(summary, ticker))
+                        AddPayment(notice.Type.ToString(), notice.PaymentDate, notice.AmountPerShare, notice.BaseDate, notice.AmountBasis.ToString());
+                }
+            }
         }
 
         foreach (var c in eligible.Where(x => x.AssetType == AssetType.Fii))

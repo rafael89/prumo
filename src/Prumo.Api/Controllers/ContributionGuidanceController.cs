@@ -150,6 +150,8 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             assetClass = (int)(x.AssetClass ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.AssetClass ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.AssetClass : null) ?? AssetClass.Other),
             x.Amount,
             unitPrice = x.AssetId is Guid priceId ? candidatesByAsset?[priceId].FirstOrDefault()?.UnitPrice : null,
+            historicalIncome = x.AssetId is Guid incomeId && candidatesByAsset?[incomeId].FirstOrDefault() is { } candidate
+                ? candidate.CandidateIntelligence?.History?.HistoricalIncome(x.Amount, candidate.UnitPrice) : null,
             limitations = x.AssetId is Guid assetId && candidatesByAsset?[assetId].FirstOrDefault() is { } savedCandidate
                 ? ContributionFinancialContext.Limitations(savedCandidate, item.GeneratedAt) : Array.Empty<string>(),
             priceComparison = x.AssetId is Guid id ? candidatesByAsset?[id].FirstOrDefault()?.ComparePrice(x.Amount) : null,

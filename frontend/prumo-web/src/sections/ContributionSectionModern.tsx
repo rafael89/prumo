@@ -12,7 +12,10 @@ import { contributionExecution } from '../utils/contributionExecution'
 import { describeContributionAnalysis } from '../utils/contributionAnalysis'
 
 type PriceComparison = { unitPrice: number; averagePrice: number; differencePercent: number; projectedAveragePrice?: number | null; matchingCloseDate?: string | null }
-type Allocation = { unitPrice?: number | null; limitations?: string[]; priceComparison?: PriceComparison | null; assetId?: string | null; origin?: string; candidateKey?: string | null; ticker: string; assetClass: number; amount: number; reason: string; executed?: boolean }
+type IncomeImpact = { kind: string; basis: string; months: number; perShare: number; total: number }
+const incomeKinds: Record<string, string> = { Income: 'Rendimentos', Dividend: 'Dividendos', Jcp: 'JCP' }
+const incomeBases: Record<string, string> = { Gross: 'bruto', Net: 'líquido', EstimatedNet: 'líquido estimado' }
+type Allocation = { historicalIncome?: IncomeImpact[] | null; unitPrice?: number | null; limitations?: string[]; priceComparison?: PriceComparison | null; assetId?: string | null; origin?: string; candidateKey?: string | null; ticker: string; assetClass: number; amount: number; reason: string; executed?: boolean }
 type AvoidedCandidate = { priceComparison?: PriceComparison | null; assetId: string; ticker: string; assetClass: number; reason: string }
 type AnalysisTrace = { conclusion?: string; reviewConsiderations?: string[]; evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
 type ClassAllocation = { assetClass: number; amount: number; reason: string }
@@ -175,6 +178,10 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
           </div>)}{completed.allocations.map(item => <div key={item.candidateKey ?? item.assetId ?? item.ticker}>
             <div className="flex justify-between text-sm"><strong>{item.ticker}</strong><span>{money(item.amount, privacyHidden)}</span></div>
             <div className="mt-2 h-2 rounded-full bg-slate-100"><div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(item.amount / completed.requestedAmount * 100, 100)}%` }} /></div>
+            {!privacyHidden && item.historicalIncome?.map(d => <p key={d.kind + d.basis} className="mt-1 text-xs text-slate-500">
+              {incomeKinds[d.kind] ?? 'Proventos'} ({incomeBases[d.basis] ?? 'base não informada'}) em {d.months} de 12 meses documentados
+              {' · '}R$ {d.perShare.toLocaleString('pt-BR', { maximumFractionDigits: 8 })} por unidade, equivalentes a {money(d.total, false)} na quantidade simulada. Histórico, sem previsão de renda.
+            </p>)}
             {item.reason && item.reason !== item.ticker && <p className="mt-1 text-xs text-slate-500">{displayReason(item.reason)}</p>}
             {!privacyHidden && <PositionPrice comparison={item.priceComparison} />}
             {item.limitations?.length ? <p className="mt-1 text-xs leading-5 text-amber-700">{item.limitations.join(' ')}</p> : null}

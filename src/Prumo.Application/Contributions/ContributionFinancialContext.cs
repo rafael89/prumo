@@ -15,8 +15,25 @@ public static class ContributionFinancialContext
     {
         var today = DateOnly.FromDateTime(at.UtcDateTime);
         var intel = candidate.CandidateIntelligence;
+        // Archived jobs predate the semantic projection. Rebuild from the saved excerpts only.
+        var original = intel?.MetricEvidence ?? [];
+        if (intel != null && original.Any(r => r.Canonical is { SourceType: MetricEvidenceSourceType.Document, OriginalMetric: null }
+            || r.Alternatives.Any(a => a.SourceType == MetricEvidenceSourceType.Document && a.OriginalMetric == null)))
+        {
+            var facts = original.SelectMany(r => r.Canonical == null ? r.Alternatives : r.Alternatives.Prepend(r.Canonical));
+            var recovered = MetricEvidenceResolver.ResolveFacts(candidate.Ticker, facts);
+            var states = recovered.Metrics.ToDictionary(r => r.Metric, r => r.Canonical is { } m
+                ? CandidateFreshnessPolicy.Evaluate(m.Metric, m.ReferenceDate, m.ReferencePeriod, m.PeriodType, m.ObservedAt, at)
+                : MetricApplicability.Unavailable);
+            intel = intel with { MetricEvidence = recovered.Metrics,
+                Freshness = new(CandidateFreshnessPolicy.Version, states, intel.Freshness?.ByDimension ??
+                    new Dictionary<CandidateIntelligenceDimension, MetricApplicability>()) };
+        }
         var invalid = intel?.MetricEvidence.Where(row => Status(row, intel, at) != "Available")
             .Select(row => row.Metric).ToHashSet() ?? [];
+        foreach (var prior in original)
+            if (intel?.MetricEvidence.Any(r => r.Metric == prior.Metric && r.Canonical?.Value == prior.Canonical?.Value) != true)
+                invalid.Add(prior.Metric);
         var snapshot = candidate.FinancialSnapshot;
         if (snapshot?.ReferenceDate > today || snapshot?.ObservedAt > at) snapshot = null;
         if (snapshot != null && invalid.Count > 0)
@@ -42,7 +59,8 @@ public static class ContributionFinancialContext
                 Trends = history.Trends.Where(t => t.Date <= today && t.PreviousDate <= today && !invalid.Contains(t.Metric)).ToArray(),
                 Multiples = history.Multiples.Where(m => !(m.Date > today || m.NavDate > today) && !invalid.Contains(m.Metric)
                     && !(m.Metric == "PriceBook" && invalid.Contains("NAVPerShare"))).ToArray(),
-                Distributions = history.Distributions?.PriceDate > today ? null : history.Distributions
+                Distributions = history.Distributions?.PriceDate > today || history.Distributions?.Last > today ? null : history.Distributions,
+                OtherDistributions = history.OtherDistributions.Where(d => !(d.PriceDate > today || d.Last > today)).ToArray()
             }};
         if (intel != null)
             intel = intel with { Assessments = intel.Assessments.Where(a => !a.EvidenceReferences.Any(r => r.OccurredAt > at)).ToArray() };
@@ -98,6 +116,19 @@ public static class ContributionFinancialContext
         return result;
     }
 
+    public static string QualitativeComparison(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        // Keep operational comparisons separate from unsupported pricing or return claims.
+        return string.Join(" ", System.Text.RegularExpressions.Regex.Split(text.Trim(), @"(?<=[.!?])\s+")
+            .Select(sentence => System.Text.RegularExpressions.Regex.Replace(sentence,
+                @"(?i)\bsem resultado recorrente\b(?! (?:informado|confirmado|documentado))", "sem resultado recorrente documentado"))
+            .Where(sentence => !System.Text.RegularExpressions.Regex.IsMatch(sentence,
+                @"(?i)\b(barat[oa]s?|car[oa]s?|subavaliad\w*|desconto|pechincha|preço justo|potencial de alta|garantid\w*|garante|valorização certa|atrativ\w*|oportunidade de compra)\b")
+                || System.Text.RegularExpressions.Regex.IsMatch(sentence,
+                    @"(?i)\b(impede comprovar|não é possível (?:concluir|afirmar)|sem evidência de) (?:atratividade ou )?desconto\b")));
+    }
+
     // A confidence label alone cannot establish a financial opportunity.
     public static string Conclusion(IReadOnlyList<ContributionCandidate> candidates,
         IReadOnlyList<CandidateAllocation> allocations, AllocationReview? acceptedReview, DateTimeOffset at)
@@ -150,6 +181,10 @@ public static class ContributionFinancialContext
                 else if (fact.Value > 0)
                     fundamental |= fact.Metric switch
                     {
+                        "NetIncome.Recurring" => Explains("lucro recorrente", "resultado recorrente"),
+                        "NetIncome.Consolidated" => Explains("lucro consolidado", "resultado consolidado"),
+                        "NetIncome.Adjusted" => Explains("lucro ajustado", "resultado ajustado"),
+                        "Ebitda.Adjusted" when c.AssetType == AssetType.Stock => Explains("EBITDA ajustado"),
                         "NetIncome" => Explains("lucro", "resultado líquido"),
                         "RecurringIncome" => Explains("recorrente"),
                         "DistributionCoverage" => Explains("cobertura"),
@@ -177,6 +212,8 @@ public static class ContributionFinancialContext
         else if (candidate.MatchingCloseDate is null && candidate.ComparePrice() is null) warnings.Add("Data da cotação não confirmada.");
         var rows = intel?.MetricEvidence ?? [];
         if (rows.Any(x => x.Canonical is { } m && Future(m, asOf))) warnings.Add("Os indicadores derivados excluem dados com data futura.");
+        if (rows.Any(x => x.Status == MetricEvidenceResolutionStatus.Unavailable && x.ConflictReason != null))
+            warnings.Add("Há evidências sem identificação financeira segura, excluídas dos cálculos.");
         if (rows.Any(x => x.Status == MetricEvidenceResolutionStatus.Conflict)) warnings.Add("Há divergências entre fontes financeiras.");
         if (!rows.Any(x => (x.Metric is "PriceEarnings" or "PriceBook" or "EvEbitda") && Status(x, intel!, asOf) == "Available")
             && intel?.History?.Multiples.Any(x => x.Date != null && x.Date <= DateOnly.FromDateTime(asOf.UtcDateTime)
@@ -187,18 +224,13 @@ public static class ContributionFinancialContext
         return warnings.ToArray();
     }
 
-    public static IEnumerable<MetricEvidenceResolution> PromptMetrics(CandidateIntelligence intel, DateTimeOffset asOf, bool concise)
-        => intel.MetricEvidence.Where(x => !concise || Status(x, intel, asOf) != "Available" ||
-            x.Metric is "PriceEarnings" or "PriceBook" or "EvEbitda" or "DividendYield" or "Roe" or "Roic" or "NetMargin");
-
-    internal static object Build(ContributionCandidate candidate, DateTimeOffset asOf, bool review, bool selected = false)
+    internal static object Build(ContributionCandidate candidate, DateTimeOffset asOf, bool review)
     {
         var intel = candidate.CandidateIntelligence;
         var rows = intel?.MetricEvidence ?? [];
         var history = intel?.History;
         var excluded = rows.Where(x => Status(x, intel!, asOf) != "Available").Select(x => x.Metric).ToHashSet();
-        var concise = review && !selected;
-        var metrics = (intel == null ? [] : PromptMetrics(intel, asOf, concise)).Select(x =>
+        var metrics = rows.Select(x =>
         {
             var state = Status(x, intel!, asOf);
             var m = x.Canonical;
@@ -215,9 +247,16 @@ public static class ContributionFinancialContext
         var context = new Dictionary<string, object?>
         {
             ["metrics"] = metrics,
-            ["coverage"] = intel?.DimensionalCoverage.Where(x => x.Dimension is CandidateIntelligenceDimension.FinancialFundamental
-                or CandidateIntelligenceDimension.Valuation or CandidateIntelligenceDimension.IncomeDistributions)
-                .ToDictionary(x => x.Dimension.ToString(), x => x.Applicability)
+            ["coverage"] = new[] { CandidateIntelligenceDimension.FinancialFundamental, CandidateIntelligenceDimension.Valuation,
+                CandidateIntelligenceDimension.IncomeDistributions }.ToDictionary(d => d.ToString(), d =>
+            {
+                var status = MetricApplicabilityResolver.Dimension(d, candidate.AssetType, candidate.FundType, new(rows), asOf).Applicability;
+                if (d == CandidateIntelligenceDimension.IncomeDistributions && history?.Payments().Any() == true)
+                    return history.Payments().Any(d => d.Months == 12 && !d.Extraordinary) ? MetricApplicability.Available : MetricApplicability.Partial;
+                if (d == CandidateIntelligenceDimension.Valuation && history?.Multiples.Count > 0 && status != MetricApplicability.Available)
+                    return MetricApplicability.Partial;
+                return status;
+            })
         };
         if (!review && conflicts.Any()) context["conflicts"] = conflicts;
         var ratios = Derive(candidate, asOf);
@@ -225,7 +264,7 @@ public static class ContributionFinancialContext
         var sources = rows.Where(x => x.Canonical?.SourceType is MetricEvidenceSourceType.ValuationSnapshot or MetricEvidenceSourceType.FundamentalSnapshot)
             .Select(x => x.Canonical!.SourceReference).Where(x => x != null).Distinct().ToArray();
         if (sources.Length > 0) context["snapshotSources"] = sources;
-        if (history != null && (!concise || history.Multiples.Count > 0 || history.Trends.Any(x => x.Direction != 0)))
+        if (history != null)
         {
             var today = DateOnly.FromDateTime(asOf.UtcDateTime);
             var trends = history.Trends.Where(x => !excluded.Contains(x.Metric) && x.Date <= today && (x.Direction != 0 || candidate.AssetType == AssetType.Stock))
@@ -233,8 +272,14 @@ public static class ContributionFinancialContext
             var multiples = history.Multiples.Where(x => !excluded.Contains(x.Metric) && (x.Date == null || x.Date <= today)
                 && (x.Metric != "PriceBook" || !excluded.Contains("NAVPerShare")))
                 .Select(x => new { x.Metric, x.Date, x.Value, x.HistoricalMedian, x.HistoricalMonths, x.PeerMedian, x.Peers, x.NavDate }).ToArray();
-            if (trends.Length > 0 || multiples.Length > 0 || history.Distributions != null)
-                context["localHistory"] = new { trends, multiples, history.Distributions };
+            var income = history.Payments().Select(d => candidate.MatchingCloseDate == null && d.Payments == 0
+                    ? d.WithIndicativePrice(candidate.UnitPrice) : d)
+                .Select(d => d.Payments == 0 ? (object)new { d.Kind, d.Months, d.AnnualPerShare, d.YieldPercent, d.PriceDate, d.ReferencePrice, d.IndicativeYieldPercent }
+                    : new { d.Kind, d.Basis, d.Extraordinary, d.Months, d.First, d.Last,
+                    d.Payments, d.ObservedPerShare, d.AnnualPerShare,
+                    d.Mean, d.Median, d.LastVsFirstPercent, d.YieldPercent, d.PriceDate, d.ReferencePrice, d.IndicativeYieldPercent }).ToArray();
+            if (trends.Length > 0 || multiples.Length > 0 || income.Length > 0)
+                context["localHistory"] = new { trends, multiples, distributions = income };
         }
         return context;
     }

@@ -119,6 +119,11 @@ public sealed class ContributionFinancialContextTests
         string Evaluate(ContributionCandidate c, AllocationReview? r) =>
             ContributionFinancialContext.Conclusion([c, fund], [new(c.Identity, 100)], r, DateTimeOffset.UtcNow);
         Assert.Equal("Grounded", Evaluate(stock, review));
+        var recurring = stock with { CandidateIntelligence = Stock(Row("NetIncome.Recurring", 120)).CandidateIntelligence! with
+            { History = stock.CandidateIntelligence.History } };
+        var supported = review with { Support = [new("TEST3", "NetIncome.Recurring", 120), review.Support[1]] };
+        Assert.Equal("Allocation", Evaluate(recurring, supported));
+        Assert.Equal("Grounded", Evaluate(recurring, supported with { Reason = review.Reason.Replace("lucro positivo", "lucro recorrente") }));
         Assert.Equal("Allocation", Evaluate(stock, null));
         Assert.Equal("Allocation", Evaluate(stock with { MatchingCloseDate = null }, review));
         Assert.Equal("Allocation", Evaluate(stock with { MatchingCloseDate = Date.AddDays(-60) }, review));
@@ -154,5 +159,29 @@ public sealed class ContributionFinancialContextTests
         Assert.Equal("Grounded", ContributionFinancialContext.Conclusion(candidates, result.FinalAllocations, review, DateTimeOffset.UtcNow));
         var generic = review with { Reason = "TEST11 melhora a carteira. TEST3 tem risco." };
         Assert.Equal("Allocation", ContributionFinancialContext.Conclusion(candidates, result.FinalAllocations, generic, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public void Unselected_fund_keeps_operating_metrics_and_partial_income_in_review()
+    {
+        var c = Stock(Row("NetAssetValue", 120), Row("NAVPerShare", 10)) with
+            { AssetClass = AssetClass.Fii, AssetType = AssetType.Fii, Ticker = "TEST11" };
+        var history = new ContributionFinancialHistory([], [], new(11, null, null, null)
+            { ObservedPerShare = 6.6m, Payments = 11 });
+        c = c with { CandidateIntelligence = c.CandidateIntelligence! with { History = history } };
+        var proposal = Context(c).GetProperty("financialContext");
+        var review = Context(c, true).GetProperty("financialContext");
+        Assert.Equal(proposal.GetRawText(), review.GetRawText());
+        Assert.Equal(2, review.GetProperty("metrics").GetArrayLength());
+        Assert.Equal(6.6m, review.GetProperty("localHistory").GetProperty("distributions")[0].GetProperty("observedPerShare").GetDecimal());
+        Assert.Equal(66m, Assert.Single(history.HistoricalIncome(100, 10)).Total);
+        Assert.Empty(history.HistoricalIncome(104, 10));
+    }
+
+    [Fact]
+    public void Partial_thesis_retains_the_comparison_without_price_claims()
+    {
+        Assert.Equal("A vacância de TEST11 caiu. Há risco de crédito.",
+            ContributionFinancialContext.QualitativeComparison("A vacância de TEST11 caiu. Está barato. Há risco de crédito."));
     }
 }
