@@ -97,7 +97,8 @@ public sealed class TargetAllocationAndGuidanceTests
             CandidateIdentity.Known(Guid.NewGuid()), "FII11", AssetClass.Fii, 1000, 25, 40, 50, 300, true,
             Array.Empty<ContributionAssessmentContext>());
 
-        var prompt = ContributionIntelligencePrompt.Build(Guid.NewGuid(), 1234.56m, new[] { candidate });
+        var eligible = candidate with { Identity = CandidateIdentity.Known(Guid.NewGuid()), Ticker = "ALT11", HasBlock = false };
+        var prompt = ContributionIntelligencePrompt.Build(Guid.NewGuid(), 1234.56m, [candidate, eligible]);
 
         Assert.Equal("r4-contribution-v13", ContributionIntelligencePrompt.Version);
         Assert.Contains("Nunca sugira aporte em candidato com hasBlock=true", prompt);
@@ -112,7 +113,9 @@ public sealed class TargetAllocationAndGuidanceTests
         Assert.True(serializedCandidate.GetProperty("hasBlock").GetBoolean());
         Assert.Equal(300, serializedCandidate.GetProperty("classBudget").GetDecimal());
         var scenarios = context.RootElement.GetProperty("scenarios");
-        Assert.Equal("concentrated", scenarios[0].GetProperty("name").GetString());
+        var scenario = Assert.Single(scenarios.EnumerateArray());
+        Assert.Equal("concentrated", scenario.GetProperty("name").GetString());
+        Assert.Equal(eligible.AssetId, Assert.Single(scenario.GetProperty("allocations").EnumerateArray()).GetProperty("assetId").GetGuid());
     }
 
     [Fact]
@@ -181,11 +184,12 @@ public sealed class TargetAllocationAndGuidanceTests
     }
 
     [Fact]
-    public void Guidance_preserves_unequal_targets_when_classes_are_aligned()
+    public void Guidance_favors_smaller_position_when_unequal_classes_are_aligned()
     {
         var result = Calculate(10000, (AssetClass.BrazilianStock, 60000, 60m), (AssetClass.Fii, 40000, 40m));
-        Assert.Equal(6000, result.Allocations.Single(x => x.AssetClass == AssetClass.BrazilianStock).Amount);
-        Assert.Equal(4000, result.Allocations.Single(x => x.AssetClass == AssetClass.Fii).Amount);
+        var allocation = Assert.Single(result.Allocations);
+        Assert.Equal(AssetClass.Fii, allocation.AssetClass);
+        Assert.Equal(10000, allocation.Amount);
     }
 
     [Fact]
@@ -197,7 +201,7 @@ public sealed class TargetAllocationAndGuidanceTests
     }
 
     [Fact]
-    public void Guidance_can_include_a_small_fii_when_stock_class_is_below_target()
+    public void Guidance_can_prioritize_a_small_fii_when_stock_class_is_below_target()
     {
         var stock = new GuidancePosition(Guid.NewGuid(), "AAA", AssetClass.BrazilianStock, 43400, 43.4m);
         var small = new GuidancePosition(Guid.NewGuid(), "BBB", AssetClass.Fii, 1600, 1.6m);
@@ -207,8 +211,7 @@ public sealed class TargetAllocationAndGuidanceTests
             Guid.NewGuid(), 4400, health, [stock, small, large], []));
 
         Assert.Equal(4400, result.AllocatedAmount);
-        Assert.Equal(3300, result.Allocations.Single(x => x.AssetId == stock.AssetId).Amount);
-        Assert.Equal(1100, result.Allocations.Single(x => x.AssetId == small.AssetId).Amount);
+        Assert.Equal(small.AssetId, Assert.Single(result.Allocations).AssetId);
     }
 
     [Fact]
@@ -221,7 +224,7 @@ public sealed class TargetAllocationAndGuidanceTests
     }
 
     [Fact]
-    public void Guidance_does_not_redirect_projected_need_when_candidate_is_blocked()
+    public void Guidance_redirects_to_eligible_class_when_deficit_is_blocked()
     {
         var stockId = Guid.NewGuid();
         var fiiId = Guid.NewGuid();
@@ -237,8 +240,8 @@ public sealed class TargetAllocationAndGuidanceTests
             Guid.NewGuid(), 4000, health,
             new[] { new GuidancePosition(stockId, "AAA", AssetClass.BrazilianStock, 50000, 50), new GuidancePosition(fiiId, "BBB", AssetClass.Fii, 50000, 50) },
             new[] { new GuidanceAssessment(stockId, CapitalDecisionImpact.Block, AssessmentStatus.Detected, "block", "v1") }));
-        Assert.Empty(result.Allocations);
-        Assert.Equal(4000, result.UnallocatedAmount);
+        Assert.Equal(fiiId, Assert.Single(result.Allocations).AssetId);
+        Assert.Equal(0, result.UnallocatedAmount);
     }
 
     [Fact]

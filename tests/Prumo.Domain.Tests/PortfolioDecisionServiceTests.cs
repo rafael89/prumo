@@ -48,9 +48,9 @@ public sealed class PortfolioDecisionServiceTests
         Assert.Equal(ContributionRebalanceMode.Maintenance, result.RebalanceMode);
         Assert.NotEqual(PortfolioDecisionType.NoAction, result.DecisionType);
         Assert.Null(result.PrimaryNeed);
-        Assert.Equal(81m, result.RecommendedScenario!.Allocations.Single(x => x.AssetId == first).Amount);
-        Assert.Equal(19m, result.RecommendedScenario.Allocations.Single(x => x.AssetId == second).Amount);
-        Assert.Equal(0m, result.RecommendedScenario.DeviationAfter);
+        var allocation = Assert.Single(result.RecommendedScenario!.Allocations);
+        Assert.Equal(second, allocation.AssetId);
+        Assert.Equal(100m, allocation.Amount);
     }
 
     [Fact]
@@ -139,7 +139,7 @@ public sealed class PortfolioDecisionServiceTests
     }
 
     [Fact]
-    public void Deterministic_selection_is_independent_of_candidate_order_and_prefers_existing_position_on_tie()
+    public void Deterministic_selection_is_independent_of_candidate_order_and_excludes_external_candidates()
     {
         var external = CandidateIdentity.FromExternal(new("Brapi", "EXT11", "B3", AssetType.Stock));
         var known = CandidateIdentity.Known(Guid.NewGuid());
@@ -153,14 +153,14 @@ public sealed class PortfolioDecisionServiceTests
     }
 
     [Fact]
-    public void Generates_a_mathematical_split_for_two_class_deficits()
+    public void Splits_between_held_classes_in_proportion_to_targets()
     {
         var first = CandidateIdentity.Known(Guid.NewGuid());
-        var second = CandidateIdentity.FromExternal(new("Brapi", "EXT12", "B3", AssetType.Stock));
+        var second = CandidateIdentity.Known(Guid.NewGuid());
         var result = new PortfolioDecisionService().DecideDeterministically(100, new[]
         {
-            new ContributionCandidate(first, "AAA", AssetClass.Fii, 0, 0, 0, 60, 100, false, Array.Empty<ContributionAssessmentContext>()),
-            new ContributionCandidate(second, "BBB", AssetClass.BrazilianStock, 0, 0, 0, 40, 100, false, Array.Empty<ContributionAssessmentContext>())
+            new ContributionCandidate(first, "AAA", AssetClass.Fii, 60, 60, 60, 60, 100, false, Array.Empty<ContributionAssessmentContext>()),
+            new ContributionCandidate(second, "BBB", AssetClass.BrazilianStock, 40, 40, 40, 40, 100, false, Array.Empty<ContributionAssessmentContext>())
         });
 
         Assert.Equal(PortfolioDecisionType.SplitContribution, result.DecisionType);
@@ -176,8 +176,8 @@ public sealed class PortfolioDecisionServiceTests
         var brazilian = CandidateIdentity.Known(Guid.NewGuid());
         var result = new PortfolioDecisionService().DecideDeterministically(100, new[]
         {
-            new ContributionCandidate(international, "IVVB11", AssetClass.International, 0, 0, 0, 70, 100, false, Array.Empty<ContributionAssessmentContext>()),
-            new ContributionCandidate(brazilian, "WEGE3", AssetClass.BrazilianStock, 0, 0, 0, 30, 100, false, Array.Empty<ContributionAssessmentContext>())
+            new ContributionCandidate(international, "IVVB11", AssetClass.International, 60, 60, 60, 65, 100, false, Array.Empty<ContributionAssessmentContext>()),
+            new ContributionCandidate(brazilian, "WEGE3", AssetClass.BrazilianStock, 40, 40, 40, 35, 100, false, Array.Empty<ContributionAssessmentContext>())
         });
 
         Assert.Equal(PortfolioDecisionType.SplitContribution, result.DecisionType);
@@ -186,7 +186,7 @@ public sealed class PortfolioDecisionServiceTests
     }
 
     [Fact]
-    public void Uses_existing_international_target_to_prioritize_ivvb11_automatically()
+    public void International_target_does_not_authorize_opening_an_unheld_position()
     {
         var ivvb11 = CandidateIdentity.Known(Guid.NewGuid());
         var result = new PortfolioDecisionService().DecideDeterministically(25, new[]
@@ -195,9 +195,8 @@ public sealed class PortfolioDecisionServiceTests
             new ContributionCandidate(CandidateIdentity.Known(Guid.NewGuid()), "BBSE3", AssetClass.BrazilianStock, 100, 100, 100, 80, 0, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock)
         });
 
-        Assert.Equal(PortfolioDecisionType.AddNewAsset, result.DecisionType);
-        Assert.Equal(ivvb11.Key, result.RecommendedScenario!.Allocations.Single().Key);
-        Assert.Equal(25m, result.RecommendedScenario.Allocations.Single().Amount);
+        Assert.Equal(PortfolioDecisionType.NoAction, result.DecisionType);
+        Assert.Null(result.RecommendedScenario);
     }
 
     [Fact]
@@ -208,8 +207,8 @@ public sealed class PortfolioDecisionServiceTests
         var snapshot = new CandidateFinancialSnapshot(DateOnly.FromDateTime(DateTime.UtcNow), FinancialPeriodType.Ttm, DateTimeOffset.UtcNow, FinancialDataSource.Provider, NetIncome: 10, Equity: 100);
         var result = new PortfolioDecisionService().DecideDeterministically(100, new[]
         {
-            new ContributionCandidate(CandidateIdentity.Known(stronger), "AAA", AssetClass.BrazilianStock, 0, 0, 0, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, FinancialSnapshot: snapshot),
-            new ContributionCandidate(CandidateIdentity.Known(weaker), "ZZZ", AssetClass.BrazilianStock, 0, 0, 0, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, FinancialSnapshot: snapshot with { NetIncome = -10 })
+            new ContributionCandidate(CandidateIdentity.Known(stronger), "AAA", AssetClass.BrazilianStock, 50, 50, 100, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, FinancialSnapshot: snapshot) { UnitPrice = 50 },
+            new ContributionCandidate(CandidateIdentity.Known(weaker), "ZZZ", AssetClass.BrazilianStock, 50, 50, 100, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, FinancialSnapshot: snapshot with { NetIncome = -10 }) { UnitPrice = 50 }
         });
 
         Assert.Equal(CandidateIdentity.Known(stronger).Key, result.RecommendedScenario!.Allocations.Single().Key);
@@ -258,8 +257,8 @@ public sealed class PortfolioDecisionServiceTests
         var expensiveSnapshot = cheapSnapshot with { PriceEarnings = 30m };
         var result = new PortfolioDecisionService().DecideDeterministically(100, new[]
         {
-            new ContributionCandidate(CandidateIdentity.Known(expensive), "EXP", AssetClass.BrazilianStock, 0, 0, 0, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, SectorCategory: EconomicSector.Technology, FinancialSnapshot: expensiveSnapshot),
-            new ContributionCandidate(CandidateIdentity.Known(cheaper), "CHEAP", AssetClass.BrazilianStock, 0, 0, 0, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, SectorCategory: EconomicSector.Technology, FinancialSnapshot: cheapSnapshot)
+            new ContributionCandidate(CandidateIdentity.Known(expensive), "EXP", AssetClass.BrazilianStock, 50, 50, 100, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, SectorCategory: EconomicSector.Technology, FinancialSnapshot: expensiveSnapshot) { UnitPrice = 50 },
+            new ContributionCandidate(CandidateIdentity.Known(cheaper), "CHEAP", AssetClass.BrazilianStock, 50, 50, 100, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, SectorCategory: EconomicSector.Technology, FinancialSnapshot: cheapSnapshot) { UnitPrice = 50 }
         });
 
         Assert.Equal(CandidateIdentity.Known(cheaper).Key, result.RecommendedScenario!.Allocations.Single().Key);
@@ -314,7 +313,7 @@ public sealed class PortfolioDecisionServiceTests
         Assert.Empty(result.AlternativeScenarios);
     }
 
-    private static ContributionCandidate Candidate(CandidateIdentity identity, string ticker) => new(identity, ticker, AssetClass.BrazilianStock, 0, 0, 0, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, HasPosition: identity.Origin == CandidateOrigin.KnownCatalog, AllocationNeedScore: 100, UnderweightScore: 100);
+    private static ContributionCandidate Candidate(CandidateIdentity identity, string ticker) => new(identity, ticker, AssetClass.BrazilianStock, 50, 50, 100, 100, 100, false, Array.Empty<ContributionAssessmentContext>(), AssetType.Stock, HasPosition: identity.Origin == CandidateOrigin.KnownCatalog, AllocationNeedScore: 100, UnderweightScore: 100) { UnitPrice = 50 };
 
     private static PortfolioDecision Decide(ContributionCandidate candidate, (Guid AssetId, decimal Amount) allocation)
         => new PortfolioDecisionService().Decide(100, new[] { candidate }, new[] { allocation });

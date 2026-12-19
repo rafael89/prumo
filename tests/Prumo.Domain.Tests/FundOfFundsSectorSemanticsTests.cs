@@ -49,12 +49,11 @@ public sealed class FundOfFundsSectorSemanticsTests
         Assert.Contains("underlyingSectorExposure", prompt);
         Assert.Contains("efeito sobre a diversificação setorial como desconhecido", prompt);
         Assert.Contains("\"sectorWeightWithinClass\":null", prompt);
-        Assert.Contains("\"diversificationScore\":0", prompt);
         Assert.Contains("\"underlyingSectorExposure\":{\"status\":\"Unavailable\"", prompt);
     }
 
     private static ContributionCandidate Candidate(string ticker, string sector, decimal sectorWeight, EconomicSector category) =>
-        new(CandidateIdentity.Known(Guid.NewGuid()), ticker, AssetClass.Fii, 0, 0, 100, 100, 100, false,
+        new(CandidateIdentity.Known(Guid.NewGuid()), ticker, AssetClass.Fii, 100, 100, 100, 100, 100, false,
             Array.Empty<ContributionAssessmentContext>(), AssetType.Fii, sector, SectorWeightWithinClass: sectorWeight,
             SectorCategory: category);
 }
