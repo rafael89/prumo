@@ -115,9 +115,15 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             var proposalContext = ContributionIntelligencePrompt.BuildAllocationProposal(job.PortfolioId, guidance.RequestedAmount, workItem.Candidates, deterministicOptions, investorPolicy);
                             var reviewContext = ContributionIntelligencePrompt.BuildAllocationReview(job.PortfolioId, guidance.RequestedAmount, workItem.Candidates, deterministicOptions, investorPolicy, initialProjection);
                             var contextAsOf = DateTimeOffset.UtcNow;
-                            var eventCount = eligibleCandidates.Sum(x => x.CandidateIntelligence is { } intelligence
-                                ? ContributionEventContext.SelectForPrompt(intelligence, contextAsOf).Count : 0);
-                            var contextEventsLimited = eventCount < eligibleCandidates.Sum(x => x.CandidateIntelligence?.RecentEvents.Count ?? 0);
+                            var intelligence = eligibleCandidates.Select(x => x.CandidateIntelligence).OfType<CandidateIntelligence>().ToArray();
+                            int EventCount(bool reviewStage) => intelligence.Sum(x => ContributionEventContext.SelectForPrompt(x, contextAsOf, reviewStage).Count);
+                            bool ContextLimited(int count, bool reviewStage) => count < intelligence.Sum(x => x.RecentEvents.Count)
+                                || intelligence.Any(x => ContributionEventContext.AssessmentsForPrompt(x, reviewStage).Count < x.Assessments.Count);
+                            var proposalEvents = EventCount(false);
+                            var reviewEvents = EventCount(true);
+                            var proposalMetrics = intelligence.Sum(x => x.MetricEvidence.Count);
+                            var reviewMetrics = intelligence.Sum(x => ContributionFinancialContext.PromptMetrics(x, contextAsOf,
+                                concise: !initialProjection.ProposedAllocation.Any(a => a.CandidateKey == x.CandidateKey.Value)).Count());
                             guidance.UpdateIntelligence(finalMetadata.Provider, finalMetadata.Model, proposal.Availability.ToString(), finalReason, JsonSerializer.Serialize(new
                             {
                                 engineVersion = finalMetadata.EngineVersion,
@@ -180,15 +186,15 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 storagePayloadChars = workItem.CandidatePayloadPersistedChars,
                                 proposalContextChars = proposalContext.Length,
                                 reviewContextChars = reviewContext.Length,
-                                proposalMetricEvidenceCount = workItem.Candidates.Sum(x => x.CandidateIntelligence?.MetricEvidence.Count ?? 0),
-                                reviewMetricEvidenceCount = workItem.Candidates.Sum(x => x.CandidateIntelligence?.MetricEvidence.Count ?? 0),
+                                proposalMetricEvidenceCount = proposalMetrics,
+                                reviewMetricEvidenceCount = reviewMetrics,
                                 metricEvidenceStatusCounts = MetricEvidenceStatusCounts(workItem.Candidates),
                                 metricEvidenceConflictCount = workItem.Candidates.Sum(x => x.CandidateIntelligence?.MetricEvidence.Count(e => e.Status == MetricEvidenceResolutionStatus.Conflict) ?? 0),
-                                proposalEventCount = eventCount,
-                                reviewEventCount = eventCount,
+                                proposalEventCount = proposalEvents,
+                                reviewEventCount = reviewEvents,
                                 storagePayloadLimited = false,
-                                proposalContextLimited = contextEventsLimited,
-                                reviewContextLimited = contextEventsLimited,
+                                proposalContextLimited = ContextLimited(proposalEvents, false),
+                                reviewContextLimited = reviewMetrics < proposalMetrics || ContextLimited(reviewEvents, true),
                                 reviewDecision = review?.Decision ?? "unavailable",
                                 reviewOutcome = reviewResolution.Outcome,
                                 reviewAccepted = reviewResolution.ReviewAccepted,

@@ -149,6 +149,8 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             ticker = x.Ticker ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.Ticker ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.Ticker : null) ?? string.Empty,
             assetClass = (int)(x.AssetClass ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.AssetClass ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.AssetClass : null) ?? AssetClass.Other),
             x.Amount,
+            limitations = x.AssetId is Guid assetId && candidatesByAsset?[assetId].FirstOrDefault() is { } savedCandidate
+                ? ContributionFinancialContext.Limitations(savedCandidate, item.GeneratedAt) : Array.Empty<string>(),
             priceComparison = x.AssetId is Guid id ? candidatesByAsset?[id].FirstOrDefault()?.ComparePrice(x.Amount) : null,
             reason = ContributionText.NormalizeAssetClassNames(x.Reason),
             evidence = DeserializeEvidence(x.EvidenceJson)
@@ -285,6 +287,10 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 selectedScenarioKey = ExtractMetadataString(item.MetadataJson, "selectedScenarioKey"),
                 primaryFactors = ExtractMetadataStrings(item.MetadataJson, "primaryFactors"),
                 confidence = ExtractMetadataString(item.MetadataJson, "confidence"),
+                reviewConsiderations = ExtractMetadataBool(item.MetadataJson, "reviewAccepted")
+                    ? ExtractMetadataStrings(item.MetadataJson, "reviewConsiderations").Take(3)
+                        .Select(text => ContributionText.NormalizeCandidateKeys(ContributionText.NormalizeAssetClassNames(text), workItem?.Candidates ?? []))
+                    : Array.Empty<string>(),
                 investorPolicyId = ExtractMetadataString(item.MetadataJson, "investorPolicyId"),
                 investorPolicyVersion = ExtractMetadataString(item.MetadataJson, "investorPolicyVersion")
             },

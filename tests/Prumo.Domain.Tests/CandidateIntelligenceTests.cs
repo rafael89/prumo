@@ -121,7 +121,7 @@ public sealed class CandidateIntelligenceTests
 
         var selected = ContributionEventContext.SelectForPrompt(intelligence, asOf);
 
-        Assert.Equal(new[] { activeCase, announced, results, routine[0], routine[1] }, selected);
+        Assert.Equal(new[] { activeCase, announced, results }, selected);
     }
 
     private static int Count(string text, string value)

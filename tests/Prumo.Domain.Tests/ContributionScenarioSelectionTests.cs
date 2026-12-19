@@ -291,9 +291,9 @@ public sealed class ContributionScenarioSelectionTests
         var prompt = ContributionIntelligencePrompt.BuildAllocationProposal(Guid.NewGuid(), 100m, new[] { candidate }, Array.Empty<ContributionScenarioOption>());
         using var document = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{") + 1)..]);
         var context = document.RootElement.GetProperty("eligibleCandidates")[0].GetProperty("candidateIntelligence");
-        Assert.Equal(5, context.GetProperty("events").GetArrayLength());
-        Assert.Equal(15, context.GetProperty("omittedEventCount").GetInt32());
-        Assert.Equal(8, context.GetProperty("omittedAssessmentCount").GetInt32());
+        Assert.Equal(3, context.GetProperty("events").GetArrayLength());
+        Assert.Equal(17, context.GetProperty("omittedEventCount").GetInt32());
+        Assert.Equal(19, context.GetProperty("omittedAssessmentCount").GetInt32());
         Assert.Equal("assessment-19", context.GetProperty("assessments")[0].GetProperty("summary").GetString());
         Assert.Equal("event-19", context.GetProperty("events")[0].GetProperty("summary").GetString());
         Assert.DoesNotContain(new string('X', 5000), prompt);
