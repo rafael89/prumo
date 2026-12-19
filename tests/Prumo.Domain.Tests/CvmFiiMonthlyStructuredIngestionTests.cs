@@ -47,13 +47,34 @@ public sealed class CvmFiiMonthlyStructuredIngestionTests
     }
 
     [Fact]
-    public void FiiMetricsDoNotApplyToStocksOrNonBrickFunds()
+    public void FundNetAssetValueDoesNotApplyToStocks()
     {
-        var empty = new MetricEvidenceSet(Array.Empty<MetricEvidenceResolution>());
         Assert.Equal(MetricApplicability.NotApplicable, MetricApplicabilityResolver.For("NetAssetValue", AssetType.Stock, FundType.Unknown));
-        Assert.Equal(MetricApplicability.NotApplicable, MetricApplicabilityResolver.For("NetAssetValue", AssetType.Fii, FundType.Receivables));
-        Assert.Equal(MetricApplicability.NotApplicable, MetricApplicabilityResolver.For("NetAssetValue", AssetType.Fii, FundType.FundOfFunds));
-        Assert.Equal(MetricApplicability.NotApplicable, MetricApplicabilityResolver.Dimension(CandidateIntelligenceDimension.FinancialFundamental, AssetType.Fii, FundType.FundOfFunds, empty, DateTimeOffset.UtcNow).Applicability);
+    }
+
+    [Theory]
+    [InlineData(FundType.Brick)]
+    [InlineData(FundType.Receivables)]
+    [InlineData(FundType.FundOfFunds)]
+    public void FundCoverageRequiresActualMonthlyEvidenceForEveryFundType(FundType fundType)
+    {
+        var now = new DateTimeOffset(2026, 2, 10, 12, 0, 0, TimeSpan.Zero);
+        var asset = new Asset("TEST11", "Fundo", AssetType.Fii, "Real Estate");
+        CandidateDimensionCoverage Coverage() => MetricApplicabilityResolver.Dimension(
+            CandidateIntelligenceDimension.FinancialFundamental, AssetType.Fii, fundType, MetricEvidenceResolver.Resolve(asset), now);
+
+        Assert.Equal(MetricApplicability.Available, MetricApplicabilityResolver.For("NetAssetValue", AssetType.Fii, fundType));
+        var empty = Coverage();
+        Assert.Equal(MetricApplicability.Unavailable, empty.Applicability);
+        Assert.Equal(0, empty.AvailableMetricCount);
+        Assert.Contains("NetAssetValue", empty.MissingMetrics);
+
+        asset.CvmFiiMonthlyObservations.Add(new(asset.Id, "14217108000145", new(2026, 1, 1), 1, "abc123",
+            "https://dados.cvm.gov.br/data.zip#cnpj=14217108000145", CvmFiiMonthlyStructuredSource.SchemaVersion, now, 500m, 10m, null));
+        var partial = Coverage();
+        Assert.Equal(MetricApplicability.Partial, partial.Applicability);
+        Assert.Equal(2, partial.AvailableMetricCount);
+        Assert.Equal("Cash", Assert.Single(partial.MissingMetrics));
     }
 
     [Fact]
