@@ -12,7 +12,7 @@ import { contributionExecution } from '../utils/contributionExecution'
 import { describeContributionAnalysis } from '../utils/contributionAnalysis'
 
 type PriceComparison = { unitPrice: number; averagePrice: number; differencePercent: number; projectedAveragePrice?: number | null; matchingCloseDate?: string | null }
-type Allocation = { limitations?: string[]; priceComparison?: PriceComparison | null; assetId?: string | null; origin?: string; candidateKey?: string | null; ticker: string; assetClass: number; amount: number; reason: string; executed?: boolean }
+type Allocation = { unitPrice?: number | null; limitations?: string[]; priceComparison?: PriceComparison | null; assetId?: string | null; origin?: string; candidateKey?: string | null; ticker: string; assetClass: number; amount: number; reason: string; executed?: boolean }
 type AvoidedCandidate = { priceComparison?: PriceComparison | null; assetId: string; ticker: string; assetClass: number; reason: string }
 type AnalysisTrace = { reviewConsiderations?: string[]; evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
 type ClassAllocation = { assetClass: number; amount: number; reason: string }
@@ -123,7 +123,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
   const current = activeGuidance?.jobStatus === 'Completed' ? activeGuidance : polling.data ?? activeGuidance
   const pending = generate.isPending || Boolean(current?.jobStatus && !['Completed', 'Failed'].includes(current.jobStatus))
   const completed = current?.jobStatus === 'Completed' ? current : null
-  const { isFallback, contextMessage } = describeContributionAnalysis(completed)
+  const { isFallback, contextMessage } = describeContributionAnalysis(completed, privacyHidden)
   const confidence = ({ high: 'alta', medium: 'moderada', low: 'baixa' } as Record<string, string>)[completed?.analysis?.confidence?.toLowerCase() ?? '']
   const failed = current?.jobStatus === 'Failed'
 

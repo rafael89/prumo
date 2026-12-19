@@ -11,9 +11,15 @@ test('a long explanation stays available in full with a short preview', () => {
   const long = 'A carteira reduz a concentração em imóveis e energia com os ativos selecionados. ' + 'O cenário considera os limites da carteira e a disponibilidade de dados para comparar as alternativas. '.repeat(5)
   const context = contributionContext([long, 'Há dados financeiros divergentes que exigem consulta.'])
   assert.ok(context.summary.length <= 301)
-  assert.equal(context.paragraphs[0], long.trim())
+  assert.equal(context.summary + ' ' + context.paragraphs[0], long.trim())
   assert.equal(context.paragraphs.length, 2)
   assert.equal(context.hasDetails, true)
+})
+
+test('details omit the repeated summary and retain risks and projected impact', () => {
+  const summary = 'PETR4 reforça energia. EGIE3 e TAEE11 já têm maior peso.'
+  const context = contributionContext([summary, summary + ' Há divergências.', 'O desvio caiu para 10,93 p.p.'])
+  assert.deepEqual(context.paragraphs, ['Há divergências.', 'O desvio caiu para 10,93 p.p.'])
 })
 
 test('decimal values and cautions remain intact in the expanded explanation', () => {

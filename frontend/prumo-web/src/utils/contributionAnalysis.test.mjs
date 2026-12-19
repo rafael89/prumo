@@ -4,6 +4,21 @@ import { describeContributionAnalysis } from './contributionAnalysis.ts'
 
 const guidance = { intelligenceAvailability: 'IntelligenceAvailable', allocations: [{}], allocatedAmount: 100, requestedAmount: 100 }
 
+const simulation = { ...guidance, allocations: [{ ticker: 'PETR4', unitPrice: 41.83 }],
+  requestedAmount: 4500, allocatedAmount: 4475.81, unallocatedAmount: 24.19 }
+
+test('a small residual is explained using the simulated price and respects privacy', () => {
+  assert.match(describeContributionAnalysis(simulation).contextMessage, /99,46%.*24,19.*mais uma unidade de PETR4/)
+  assert.doesNotMatch(describeContributionAnalysis(simulation, true).contextMessage, /24,19|R\$/)
+})
+
+test('partial allocations do not assume a rounding residual without sufficient evidence', () => {
+  for (const overrides of [{ allocations: [{ ticker: 'PETR4' }] }, { unallocatedAmount: 41.83 },
+    { classAllocations: [{}] }, { allocations: [...simulation.allocations, { ticker: 'ITSA4' }] }]) {
+    assert.match(describeContributionAnalysis({ ...simulation, ...overrides }).contextMessage, /distribuição parcial/)
+  }
+})
+
 test('a secondary AI model is distinguished from deterministic fallback', () => {
   const status = describeContributionAnalysis({ ...guidance, analysis: { provider: 'Gemini', usedFallback: true } })
   assert.equal(status.isAiAssisted, true)

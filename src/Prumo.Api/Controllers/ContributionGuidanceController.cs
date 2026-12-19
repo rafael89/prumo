@@ -149,6 +149,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             ticker = x.Ticker ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.Ticker ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.Ticker : null) ?? string.Empty,
             assetClass = (int)(x.AssetClass ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.AssetClass ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.AssetClass : null) ?? AssetClass.Other),
             x.Amount,
+            unitPrice = x.AssetId is Guid priceId ? candidatesByAsset?[priceId].FirstOrDefault()?.UnitPrice : null,
             limitations = x.AssetId is Guid assetId && candidatesByAsset?[assetId].FirstOrDefault() is { } savedCandidate
                 ? ContributionFinancialContext.Limitations(savedCandidate, item.GeneratedAt) : Array.Empty<string>(),
             priceComparison = x.AssetId is Guid id ? candidatesByAsset?[id].FirstOrDefault()?.ComparePrice(x.Amount) : null,
@@ -163,8 +164,18 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         }).ToArray();
         var selectedAssetIds = allocations.Where(x => x.AssetId is not null).Select(x => x.AssetId!.Value).ToHashSet();
         var avoidedCandidates = Array.Empty<object>();
+        var reviewConsiderations = ExtractMetadataBool(item.MetadataJson, "reviewAccepted")
+            ? ExtractMetadataStrings(item.MetadataJson, "reviewConsiderations").Take(3)
+                .Select(text => ContributionText.NormalizeCandidateKeys(ContributionText.NormalizeAssetClassNames(text), workItem?.Candidates ?? []))
+                .ToArray()
+            : Array.Empty<string>();
         if (workItem is not null)
         {
+            var mentions = System.Text.RegularExpressions.Regex.Matches(
+                string.Join(" ", reviewConsiderations.Prepend(item.Reasoning)), @"[\w]+(?:[.-]\w+)*")
+                .Select(m => m.Value).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select((ticker, index) => (ticker, index))
+                .ToDictionary(x => x.ticker, x => x.index, StringComparer.OrdinalIgnoreCase);
             var classesWithoutBudget = workItem?.Candidates?.GroupBy(x => x.AssetClass)
                 .Where(group => group.All(candidate => candidate.ClassBudget <= 0))
                 .Select(group => group.Key).ToHashSet();
@@ -172,6 +183,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 .Where(x => !selectedAssetIds.Contains(x.AssetId))
                 .GroupBy(x => x.AssetId)
                 .Select(x => x.First())
+                .OrderBy(x => mentions.GetValueOrDefault(x.Ticker, int.MaxValue))
                 .Take(5)
                 .Select(x => (object)new
                 {
@@ -187,6 +199,17 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         }
         var planning = workItem?.Planning;
         var selected = workItem?.Candidates.Where(c => c.Identity.AssetId is Guid id && selectedAssetIds.Contains(id)).ToArray() ?? [];
+        string? sectorImpact = null;
+        if (allocations.Length == 1 && classAllocations.Length == 0 &&
+            selected is [{ AssetType: AssetType.Stock, HasPosition: true, IsSectorDiversificationKnown: true } stock] &&
+            planning?.Classes.FirstOrDefault(c => c.AssetClass == stock.AssetClass) is { Value: > 0 } currentClass)
+        {
+            var before = stock.SectorWeightWithinClass;
+            var amount = allocations[0].Amount;
+            var after = (currentClass.Value * before + amount * 100m) / (currentClass.Value + amount);
+            sectorImpact = string.Create(System.Globalization.CultureInfo.GetCultureInfo("pt-BR"),
+                $"Com o aporte, a participação do setor de {stock.Ticker} nas ações passaria de {before:F2}% para {after:F2}%.");
+        }
         var outlook = planning is not null && selected.Length == allocations.Length
             ? ContributionPlanning.Project(planning, selected.Select(c =>
                 new PlannedClassAmount(c.AssetClass, allocations.Single(a => a.AssetId == c.Identity.AssetId).Amount)).ToArray())
@@ -237,7 +260,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 reasons = Array.Empty<string>(),
                 missingData = Array.Empty<string>()
             },
-            reasons = new[] { DecisionReason(decision?.DecisionEvidence), string.IsNullOrWhiteSpace(item.Reasoning) ? null : ContributionText.NormalizeAssetClassNames(item.Reasoning) }.Where(x => !string.IsNullOrWhiteSpace(x)).Cast<string>().ToArray(),
+            reasons = new[] { DecisionReason(decision?.DecisionEvidence), string.IsNullOrWhiteSpace(item.Reasoning) ? null : ContributionText.NormalizeAssetClassNames(item.Reasoning), sectorImpact }.Where(x => !string.IsNullOrWhiteSpace(x)).Cast<string>().ToArray(),
             evidence = allocations.SelectMany(x => x.evidence).Distinct().ToArray(),
             analysis = new
             {
@@ -287,10 +310,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 selectedScenarioKey = ExtractMetadataString(item.MetadataJson, "selectedScenarioKey"),
                 primaryFactors = ExtractMetadataStrings(item.MetadataJson, "primaryFactors"),
                 confidence = ExtractMetadataString(item.MetadataJson, "confidence"),
-                reviewConsiderations = ExtractMetadataBool(item.MetadataJson, "reviewAccepted")
-                    ? ExtractMetadataStrings(item.MetadataJson, "reviewConsiderations").Take(3)
-                        .Select(text => ContributionText.NormalizeCandidateKeys(ContributionText.NormalizeAssetClassNames(text), workItem?.Candidates ?? []))
-                    : Array.Empty<string>(),
+                reviewConsiderations,
                 investorPolicyId = ExtractMetadataString(item.MetadataJson, "investorPolicyId"),
                 investorPolicyVersion = ExtractMetadataString(item.MetadataJson, "investorPolicyVersion")
             },

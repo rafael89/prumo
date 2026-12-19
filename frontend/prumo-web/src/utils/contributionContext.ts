@@ -31,11 +31,14 @@ export function translateContributionContext(text: string): string {
 export function contributionContext(reasons: readonly string[]) {
   const paragraphs = [...new Set(reasons.map(translateContributionContext).filter(Boolean))]
   const first = paragraphs[0] ?? ''
-  // Keep a readable excerpt for saved analyses too; the full explanation stays available.
   const sentences = first.split(/(?<=[.!?])\s+(?=[A-ZÀ-Ú])/u)
   const excerpt = sentences.slice(0, 2).join(' ').trim()
   const summary = excerpt.length > 300
     ? `${excerpt.slice(0, 300).replace(/\s+\S*$/, '').trimEnd()}…`
     : excerpt
-  return { summary, paragraphs, hasDetails: paragraphs.length > 1 || summary !== first }
+  const prefix = summary === excerpt ? summary : summary.slice(0, -1)
+  const details = [...new Set(paragraphs.map(text =>
+    text.startsWith(prefix) ? text.slice(prefix.length).trim() : text
+  ).filter(Boolean))]
+  return { summary, paragraphs: details, hasDetails: details.length > 0 }
 }

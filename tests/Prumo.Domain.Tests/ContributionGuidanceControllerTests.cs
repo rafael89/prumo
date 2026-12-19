@@ -19,6 +19,29 @@ namespace Prumo.Domain.Tests;
 public sealed class ContributionGuidanceControllerTests
 {
     [Fact]
+    public async Task GetPrioritizesMentionedAlternativesBeforeLimitingResults()
+    {
+        await using var db = CreateDbContext();
+        var (portfolio, targets) = await SeedPortfolioAsync(db);
+        var avoided = new[] { "EGIE30", "ITSA4", "BBSE3", "VGIP11", "VRTA11", "TAEE11", "EGIE3" }
+            .Select(ticker => new AvoidedCandidate(Guid.NewGuid(), ticker, AssetClass.Fii,
+                ContributionAvoidanceReasonType.LowerPriority, "Outra opção.", [])).ToArray();
+        var baseline = new PersistedContributionBaseline(ContributionGuidanceStatus.Calculated, portfolio.Id, 4_000m, [],
+            avoided, [], 4_000m, ContributionAllocationStyle.NoAllocation, [], [], "1", [], DateTimeOffset.UtcNow);
+        var guidance = AddCompletedGuidance(db, portfolio, targets, "test",
+            candidatesJson: JsonSerializer.Serialize(new PersistedContributionGuidanceWorkItem(baseline, [])),
+            reasoning: "Comparei egie3 e TAEE11.");
+        var ct = TestContext.Current.CancellationToken;
+        await db.SaveChangesAsync(ct);
+        var result = await CreateController(db).Get(portfolio.Id, guidance.Id, ct);
+        var response = Assert.IsType<OkObjectResult>(result.Result);
+        var items = JsonSerializer.SerializeToElement(response.Value, JsonSerializerOptions.Web).GetProperty("avoidedCandidates");
+        Assert.Equal(5, items.GetArrayLength());
+        Assert.Equal("EGIE3", items[0].GetProperty("ticker").GetString());
+        Assert.Equal("TAEE11", items[1].GetProperty("ticker").GetString());
+    }
+
+    [Fact]
     public async Task GenerateDoesNotReuseGuidanceFromPreviousEngineVersion()
     {
         await using var db = CreateDbContext();
@@ -479,7 +502,8 @@ public sealed class ContributionGuidanceControllerTests
         IReadOnlyList<TargetAllocation> targets,
         string engineVersion,
         string? intelligenceContextKey = null,
-        string candidatesJson = "{}")
+        string candidatesJson = "{}",
+        string reasoning = "Resultado de teste.")
     {
         var guidance = new PersistedContributionGuidance(
             portfolio.Id,
@@ -491,7 +515,7 @@ public sealed class ContributionGuidanceControllerTests
             "test-provider",
             "test-model",
             "IntelligenceAvailable",
-            "Resultado de teste.",
+            reasoning,
             "{}");
         var job = new ContributionGuidanceJob(portfolio.Id, guidance.Id, candidatesJson);
         job.Start();
