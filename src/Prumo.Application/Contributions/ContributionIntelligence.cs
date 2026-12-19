@@ -24,12 +24,12 @@ public sealed record InvestorPolicy(
 
 internal static class ContributionRecency
 {
-    public static decimal Penalty(decimal configuredPenalty, int recentContributionCount, DateTimeOffset? lastContributionAt, bool isEstablishingPosition = false, decimal currentWeight = 100)
+    public static decimal Penalty(decimal configuredPenalty, int recentContributionCount, DateTimeOffset? lastContributionAt, bool isEstablishingPosition = false, decimal currentWeight = 100, DateTimeOffset? asOf = null)
     {
         var basePenalty = configuredPenalty > 0 ? configuredPenalty : recentContributionCount > 0 ? 25m : 0m;
         if (basePenalty <= 0 || lastContributionAt is null) return basePenalty;
 
-        var days = Math.Max(0, (DateTimeOffset.UtcNow - lastContributionAt.Value).TotalDays);
+        var days = Math.Max(0, ((asOf ?? DateTimeOffset.UtcNow) - lastContributionAt.Value).TotalDays);
         var factor = days <= 30 ? 1m : days <= 90 ? .67m : days <= 180 ? .33m : 0m;
         var adjustedFactor = isEstablishingPosition && currentWeight < 2m ? factor * .25m : factor;
         return decimal.Round(basePenalty * adjustedFactor, 2);
@@ -70,6 +70,7 @@ public sealed record ContributionCandidate(
     // Local BRL price for instruments traded in whole units. Null means amount-only guidance.
     public decimal? UnitPrice { get; init; }
 
+    public DateTimeOffset? AnalysisAt { get; init; }
     public PositionCost? PositionCost { get; init; }
     public DateOnly? MatchingCloseDate { get; init; }
 
@@ -109,10 +110,11 @@ public sealed record ContributionCandidate(
     }
     public bool IsSectorDiversificationKnown => !SectorExposureSemantics.IsFundOfFunds(FundType, Sector) && !string.IsNullOrWhiteSpace(Sector);
     public decimal EffectiveDiversificationScore => DiversificationScore > 0 ? DiversificationScore : IsSectorDiversificationKnown ? Math.Clamp(100m - SectorWeightWithinClass, 0, 100) : 0;
-    public decimal DecisionScore => AllocationNeedScore * 0.25m
-        + EffectiveDiversificationScore * 0.20m
+    public bool EligibleForContribution => HasPosition && Identity.AssetId.HasValue && CurrentValue > 0 && !HasBlock && ClassBudget > 0;
+
+    public decimal DecisionScore => EffectiveDiversificationScore * 0.20m
         + UnderweightScore * 0.15m
-        + (100m - ContributionRecency.Penalty(RecentContributionPenalty, RecentContributionCount, LastContributionAt, IsEstablishingPosition, CurrentWeight)) * 0.15m;
+        + (100m - ContributionRecency.Penalty(RecentContributionPenalty, RecentContributionCount, LastContributionAt, IsEstablishingPosition, CurrentWeight, AnalysisAt)) * 0.15m;
 }
 public sealed record KnownGeographicExposure(string CountryCode, decimal? Percentage, string? Source = null, string? SourceReference = null, DateTimeOffset? ObservedAt = null);
 public sealed record KnownCurrencyExposure(string CurrencyCode, decimal? Percentage, string? Source = null, string? SourceReference = null, DateTimeOffset? ObservedAt = null);
@@ -317,14 +319,14 @@ public static class AllocationProposalValidator
             throw new InvalidOperationException("A IA retornou uma confiança inválida.");
         var allowedFactors = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "concentration", "diversification", "class_gap", "recent_contribution", "assessment", "exposure", "new_position"
+            "concentration", "diversification", "class_gap", "recent_contribution", "assessment", "exposure", "fundamentals", "income", "valuation", "risk", "evidence"
         };
         if (proposal.PrimaryFactors.Any(factor => !allowedFactors.Contains(factor)))
             throw new InvalidOperationException("A IA retornou um fator de decisão inválido.");
 
         var byKey = candidates.ToDictionary(x => x.CandidateKey);
-        if (proposal.Allocations.Any(x => !byKey.ContainsKey(x.CandidateKey) || byKey[x.CandidateKey].HasBlock))
-            throw new InvalidOperationException("A IA retornou um candidato inexistente ou bloqueado.");
+        if (proposal.Allocations.Any(x => !byKey.ContainsKey(x.CandidateKey) || !byKey[x.CandidateKey].EligibleForContribution))
+            throw new InvalidOperationException("A IA retornou um candidato sem posição elegível ou bloqueado.");
         if (proposal.Allocations.Any(x => x.Amount <= 0 || decimal.Round(x.Amount, 2) != x.Amount))
             throw new InvalidOperationException("A IA retornou um valor de alocação inválido.");
         if (proposal.Allocations.Any(x => byKey[x.CandidateKey].UnitPrice is > 0 and var price && x.Amount % price != 0))
@@ -354,7 +356,7 @@ public static class ContributionScenarioValidator
         var byKey = candidates.ToDictionary(x => x.CandidateKey);
         if (scenario.Allocations.Count == 0 && scenario.ScenarioKey != "scenario:no-action")
             throw new InvalidOperationException("A IA retornou um cenário sem alocações.");
-        if (scenario.Allocations.Any(x => !byKey.TryGetValue(x.Identity.Key, out var candidate) || candidate.HasBlock))
+        if (scenario.Allocations.Any(x => !byKey.TryGetValue(x.Identity.Key, out var candidate) || !candidate.EligibleForContribution))
             throw new InvalidOperationException("A IA retornou um cenário com candidato inexistente ou bloqueado.");
         if (scenario.Allocations.Any(x => x.Amount < 0 || decimal.Round(x.Amount, 2) != x.Amount))
             throw new InvalidOperationException("A IA retornou um cenário com valor de alocação inválido.");
@@ -387,7 +389,7 @@ public static class ContributionIntelligenceValidator
             || result.CandidateEvaluations.GroupBy(x => x.CandidateKey).Any(x => x.Count() > 1)
             || result.CandidateEvaluations.GroupBy(x => x.Rank).Any(x => x.Count() > 1)) return false;
         var byKey = candidates.ToDictionary(x => x.CandidateKey);
-        if (result.CandidateEvaluations.Any(x => !byKey.TryGetValue(x.CandidateKey, out var candidate) || candidate.HasBlock || Money(x.SuggestedAmount) > candidate.ClassBudget)) return false;
+        if (result.CandidateEvaluations.Any(x => !byKey.TryGetValue(x.CandidateKey, out var candidate) || !candidate.EligibleForContribution || Money(x.SuggestedAmount) > candidate.ClassBudget)) return false;
         if (result.CandidateEvaluations
             .GroupBy(x => byKey[x.CandidateKey].AssetClass)
             .Any(group => group.Sum(x => Money(x.SuggestedAmount)) > candidates.First(x => x.AssetClass == group.Key).ClassBudget)) return false;

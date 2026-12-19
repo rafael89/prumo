@@ -49,7 +49,7 @@ export function describeContributionAnalysis(guidance: Guidance | null, privacyH
     contextMessage = 'Havia apenas um cenário seguro pré-validado; ele foi aplicado diretamente pelo motor de regras.'
   } else if (isAiAssisted && guidance) {
     contextMessage = guidance.allocations.length === 0 && !guidance.classAllocations?.length
-      ? 'A IA analisou os candidatos e concluiu que nenhum aporte em ativo atende aos limites atuais com segurança.'
+      ? 'A análise não estabeleceu uma preferência entre os ativos. O valor permanece disponível.'
       : guidance.allocatedAmount > 0 && guidance.allocatedAmount < guidance.requestedAmount
         ? partialMessage(guidance, privacyHidden)
         : 'A IA construiu esta distribuição dentro do universo elegível e dos limites validados pelo Prumo.'

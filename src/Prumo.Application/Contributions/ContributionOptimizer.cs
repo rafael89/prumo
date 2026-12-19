@@ -52,12 +52,12 @@ internal static class ContributionOptimizer
             .Select(g => new
             {
                 // Retain the class share until Search can transfer budgets below the purchase minimum.
-                Eligible = g.Where(x => !x.HasBlock && x.ClassBudget > 0 && (x.UnitPrice ?? .01m) <= Math.Min(amount, x.ClassBudget)).ToArray(),
+                Eligible = g.Where(x => x.EligibleForContribution && x.MinimumAllocation(amount) <= Math.Min(amount, x.ClassBudget)).ToArray(),
                 Share = amount * g.First().TargetClassWeight / 100,
                 Desired = (total + amount) * g.First().TargetClassWeight / 100 - g.Sum(x => x.CurrentValue),
                 Ceiling = decimal.Floor(Math.Min(amount, g.First().ClassBudget) * 100) / 100
             })
-            .Where(x => x.Eligible.Length > 0 && x.Ceiling > 0 && x.Share > 0)
+            .Where(x => x.Eligible.Length > 0 && x.Ceiling > 0)
             .ToArray();
         var correction = Distribute(amount, classes.Select(x => new Limit(x.Desired,
             Math.Clamp(decimal.Ceiling(x.Desired * 100) / 100, 0, x.Ceiling))).ToArray());
@@ -65,8 +65,16 @@ internal static class ContributionOptimizer
         var exposure = PortfolioExposureAggregator.Aggregate(candidates);
         var byKey = candidates.ToDictionary(x => x.CandidateKey);
         var held = candidates.Where(x => x.CurrentValue > 0).ToArray();
+        var risks = candidates.ToDictionary(c => c.CandidateKey, RadarRisk);
         var evaluated = 0;
-        var plans = Search(correction.ToArray());
+        // Compare individual classes independently of target gaps. Correction is one alternative.
+        var plans = Search(correction.ToArray()).AsEnumerable();
+        for (var i = 0; i < classes.Length; i++)
+        {
+            var individual = new decimal[classes.Length];
+            individual[i] = classes[i].Ceiling;
+            if (!individual.SequenceEqual(correction)) plans = plans.Concat(Search(individual));
+        }
         if (correction.Contains(0m) && correction.Sum() > 0)
         {
             // Compare a midpoint between correction and strategic weights. Keep
@@ -74,12 +82,13 @@ internal static class ContributionOptimizer
             var mixed = Distribute(correction.Sum(), classes.Select((x, i) =>
                 new Limit((correction[i] + x.Share) / 2, x.Ceiling)).ToArray());
             if (!mixed.SequenceEqual(correction))
-                plans = plans.Concat(Search(mixed)).DistinctBy(p => string.Join("|", p.Allocations
-                    .Select(a => $"{a.Key.Value}={a.Amount:F2}")))
-                    .OrderBy(p => p.Cost + ContributionProjectionEvaluator.AggregateClassDeviation(candidates, p.Allocations))
-                    .Take(BeamWidth).ToArray();
+                plans = plans.Concat(Search(mixed));
         }
-        return new(plans, evaluated);
+        var ranked = plans.DistinctBy(p => string.Join("|", p.Allocations.Select(a => $"{a.Key.Value}={a.Amount:F2}")))
+            .OrderBy(p => p.Cost)
+            .ThenBy(p => ContributionProjectionEvaluator.AggregateClassDeviation(candidates, p.Allocations))
+            .Take(BeamWidth).ToArray();
+        return new(ranked, evaluated);
 
         Plan[] Search(decimal[] budgets)
         {
@@ -108,22 +117,24 @@ internal static class ContributionOptimizer
             {
                 var budget = budgets[i];
                 if (budget <= 0) continue;
-                var shortlist = classes[i].Eligible.Where(x => x.MinimumAllocation(amount) <= budget)
-                    .OrderBy(RadarRisk).ThenByDescending(x => x.DecisionScore + (x.CandidateIntelligence?.History?.Adjustment ?? 0))
+                var eligible = classes[i].Eligible.Where(x => x.MinimumAllocation(amount) <= budget)
+                    .OrderBy(c => risks[c.CandidateKey]).ThenByDescending(x => x.DecisionScore + (x.CandidateIntelligence?.History?.Adjustment ?? 0))
                     .ThenByDescending(x => policy.PreferExistingPositionsWhenEquivalent && x.HasPosition)
                     .ThenBy(x => x.CurrentValue).ThenBy(x => x.Ticker, StringComparer.Ordinal)
-                    .ThenBy(x => x.CandidateKey.Value, StringComparer.Ordinal).Take(ShortlistSize).ToArray();
+                    .ThenBy(x => x.CandidateKey.Value, StringComparer.Ordinal).ToArray();
+                var shortlist = eligible.Take(ShortlistSize).ToArray();
                 if (shortlist.Length == 0) continue;
                 intended += budget;
                 var baskets = Baskets(shortlist, budget, total, amount)
-                    .Where(items => items.All(item => item.Amount >= byKey[item.Key].MinimumAllocation(amount)))
+                    .Concat(eligible.Skip(ShortlistSize).Select(c => RoundLots([c], [budget], budget)))
+                    .Where(items => items.Length > 0 && items.All(item => item.Amount >= byKey[item.Key].MinimumAllocation(amount)))
                     .DistinctBy(items => string.Join("|", items.Select(a => $"{a.Key.Value}={a.Amount:F2}"))).ToArray();
                 var expanded = new List<Plan>();
                 foreach (var prior in beam)
                 foreach (var basket in baskets)
                 {
                     CandidateAllocation[] items = [..prior.Allocations, ..basket];
-                    var cost = Cost(items, byKey, evaluations, exposure, held, total + amount, policy);
+                    var cost = Cost(items, byKey, evaluations, exposure, held, total + amount, risks);
                     // A cent left over must not outweigh a material increase in concentration.
                     var unspentShare = (intended - items.Sum(x => x.Amount)) / intended;
                     expanded.Add(new(items, cost + 100m * unspentShare));
@@ -185,8 +196,13 @@ internal static class ContributionOptimizer
         return assets.Select((a, i) => new CandidateAllocation(a.Identity, amounts[i])).Where(x => x.Amount > 0).ToArray();
     }
 
+    internal static bool HasLiquidation(ContributionCandidate candidate) =>
+        candidate.CandidateIntelligence is { } intel && intel.RecentEvents.Any(e => e.Type == InvestmentEventType.Liquidation)
+        && ContributionEventContext.SelectForPrompt(intel, candidate.AnalysisAt ?? DateTimeOffset.UtcNow)
+            .Any(e => e.Type == InvestmentEventType.Liquidation);
+
     internal static int RadarRisk(ContributionCandidate candidate)
-        => candidate.CurrentAssessments.Any(x => x.CapitalDecisionImpact == "Caution") ? 1
+        => HasLiquidation(candidate) || candidate.CurrentAssessments.Any(x => x.CapitalDecisionImpact == "Caution") ? 1
             : candidate.CurrentAssessments.Any(x => x.CapitalDecisionImpact == "Favor") ? -1 : 0;
 
     internal static bool CanUseIncome(ContributionCandidate c)
@@ -198,7 +214,7 @@ internal static class ContributionOptimizer
     // exposures only when both states have complete coverage.
     private static decimal Cost(CandidateAllocation[] items, Dictionary<CandidateKey, ContributionCandidate> byKey,
         Dictionary<Guid, CandidateFinancialEvaluation> financial, PortfolioExposureSummary before,
-        ContributionCandidate[] held, decimal projected, InvestorPolicy policy)
+        ContributionCandidate[] held, decimal projected, Dictionary<CandidateKey, int> risks)
     {
         var spent = items.Sum(x => x.Amount);
         var cost = .25m * (items.Length - 1);
@@ -209,8 +225,8 @@ internal static class ContributionOptimizer
             var qualityPenalty = quality is { Freshness: FinancialEvidenceFreshness.Fresh, Category: "Weak" } ? 3m
                 : quality is { Freshness: FinancialEvidenceFreshness.Fresh, Category: "Acceptable" } ? -1m : 0;
             var positionCost = (2 * c.CurrentValue + item.Amount) / projected * 100;
-            cost += item.Amount / spent * (positionCost + 25 * RadarRisk(c) - c.DecisionScore / 2
-                + qualityPenalty - (c.CandidateIntelligence?.History?.Adjustment ?? 0) + (policy.PreferExistingPositionsWhenEquivalent && !c.HasPosition ? .5m : 0));
+            cost += item.Amount / spent * (positionCost + 25 * risks[c.CandidateKey] - c.DecisionScore / 2
+                + qualityPenalty - (c.CandidateIntelligence?.History?.Adjustment ?? 0));
         }
         if (before.Sector.Coverage == ExposureCoverage.Complete || before.Geography.Coverage == ExposureCoverage.Complete
             || before.Currency.Coverage == ExposureCoverage.Complete)

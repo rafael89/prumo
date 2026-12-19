@@ -300,7 +300,7 @@ public sealed class ContributionScenarioSelectionTests
     }
 
     [Fact]
-    public void Allocation_prompt_exposes_eligible_universe_and_keeps_scores_as_references()
+    public void Allocation_prompt_exposes_candidates_without_local_scores_or_scenarios()
     {
         var candidate = Candidate("AAA3") with { AllocationNeedScore = 90m, RecentContributionCount = 1, LastContributionAt = DateTimeOffset.UtcNow.AddDays(-5) };
         var prompt = ContributionIntelligencePrompt.BuildAllocationProposal(Guid.NewGuid(), 100m, new[] { candidate },
@@ -308,15 +308,16 @@ public sealed class ContributionScenarioSelectionTests
 
         Assert.Contains("eligibleCandidates", prompt);
         Assert.Contains("blockedCandidates", prompt);
-        Assert.Contains("projection", prompt);
-        Assert.Contains("deterministicReferences", prompt);
-        Assert.Contains("deterministicReference", prompt);
+        Assert.Contains("projectedPortfolioExposure", prompt);
+        Assert.DoesNotContain("deterministicReference", prompt);
+        Assert.DoesNotContain("scenario:deterministic", prompt);
+        Assert.DoesNotContain("decisionScore", prompt);
         Assert.Contains("rejectionReason", prompt);
         Assert.Contains("candidateKey", prompt);
     }
 
     [Fact]
-    public void Allocation_prompt_explains_multiclass_freedom_in_maintenance_without_changing_required()
+    public void Allocation_and_review_ignore_local_scenario_even_when_it_has_a_primary_need()
     {
         var fii = Candidate("FIIB11") with { AssetClass = AssetClass.Fii, ClassBudget = 4_400m };
         var stock = Candidate("PETR4") with { AssetClass = AssetClass.BrazilianStock, ClassBudget = 4_400m };
@@ -327,10 +328,18 @@ public sealed class ContributionScenarioSelectionTests
         });
 
         Assert.Contains("canMixAssetClasses", maintenancePrompt);
-        Assert.Contains("ClassBudget é somente o máximo agregado permitido", maintenancePrompt);
-        Assert.Contains("não há obrigação de priorizar ou consumir integralmente nenhuma classe", maintenancePrompt);
-        Assert.Contains("\"rebalanceMode\":\"Required\"", requiredPrompt);
-        Assert.Contains("Em Required, primaryNeed", requiredPrompt);
+        Assert.Contains("Metas são indicativas", maintenancePrompt);
+        Assert.DoesNotContain("\"rebalanceMode\":\"Maintenance\"", maintenancePrompt);
+        Assert.DoesNotContain("primaryNeed", requiredPrompt);
+        Assert.DoesNotContain("\"rebalanceMode\":\"Required\"", requiredPrompt);
+        Assert.DoesNotContain("scenario:deterministic", requiredPrompt);
+        var projection = CompositionProjectionEvaluator.Project([fii, stock], [new(stock.Identity, 4400)]);
+        var review = ContributionIntelligencePrompt.BuildAllocationReview(Guid.NewGuid(), 4400, [fii, stock],
+            [Option("scenario:deterministic", fii, 4400)], InvestorPolicy.Current, projection);
+        Assert.DoesNotContain("scenario:deterministic", review);
+        Assert.Contains("proposedAllocation", review);
+        Assert.Contains("PETR4", review);
+        Assert.Contains(fii.Ticker, review);
     }
 
     [Fact]
@@ -357,7 +366,7 @@ public sealed class ContributionScenarioSelectionTests
         Assert.Contains("Avalie a composi\u00e7\u00e3o final, n\u00e3o apenas um ranking de candidatos.", prompt);
         Assert.Contains("melhor candidato individual com combina\u00e7\u00f5es complementares eleg\u00edveis", prompt);
         Assert.Contains("m\u00faltiplos assessments Medium/Monitor", prompt);
-        Assert.Equal("Maintenance", document.RootElement.GetProperty("rebalanceMode").GetString());
+        Assert.False(document.RootElement.TryGetProperty("rebalanceMode", out _));
         Assert.Equal(2, fiiContext.GetProperty("assessments").GetArrayLength());
         var assessments = fiiContext.GetProperty("assessments").EnumerateArray().ToArray();
         Assert.Equal("Renegocia\u00e7\u00e3o de contrato", assessments[0].GetProperty("summary").GetString());

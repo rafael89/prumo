@@ -14,7 +14,7 @@ import { describeContributionAnalysis } from '../utils/contributionAnalysis'
 type PriceComparison = { unitPrice: number; averagePrice: number; differencePercent: number; projectedAveragePrice?: number | null; matchingCloseDate?: string | null }
 type Allocation = { unitPrice?: number | null; limitations?: string[]; priceComparison?: PriceComparison | null; assetId?: string | null; origin?: string; candidateKey?: string | null; ticker: string; assetClass: number; amount: number; reason: string; executed?: boolean }
 type AvoidedCandidate = { priceComparison?: PriceComparison | null; assetId: string; ticker: string; assetClass: number; reason: string }
-type AnalysisTrace = { reviewConsiderations?: string[]; evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
+type AnalysisTrace = { conclusion?: string; reviewConsiderations?: string[]; evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
 type ClassAllocation = { assetClass: number; amount: number; reason: string }
 type DecisionNeed = { type: string; dimension: string; key?: string | null; severity: number; confidence: string; coverage: string; reasons: string[] }
 type Decision = { decisionType: 'ReinforceExisting' | 'AddNewAsset' | 'SplitContribution' | 'NoAction'; primaryNeed?: { assetClass: string; gapPercentagePoints: number } | null; recommendedScenario?: { deviationBefore: number; deviationAfter: number; allocations?: { assetId: string }[] } | null; decisionEvidence?: { primaryNeed: string; decisiveFactor: string; concentrationEffect: string; qualityContext: string; valuationContext: string } | null; secondaryNeeds?: DecisionNeed[]; missingData: string[]; reasons: string[] }
@@ -28,23 +28,25 @@ const primaryNeedClassLabels: Record<string, string> = { BrazilianStock: 'Açõe
 
 const points = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
-function Recommendation({ decision }: { decision: Decision }) {
+function Recommendation({ decision, conclusion }: { decision: Decision; conclusion?: string }) {
   const { decisionType, primaryNeed, recommendedScenario, secondaryNeeds, missingData, reasons } = decision
-  const noAction = decisionType === 'NoAction'
+  const noAction = conclusion === 'Inconclusive' || decisionType === 'NoAction'
+  const grounded = !noAction && conclusion === 'Grounded'
   const title = {
     ReinforceExisting: 'Reforçar posição existente',
-    AddNewAsset: 'Abrir nova posição',
+    AddNewAsset: 'Simulação anterior',
     SplitContribution: 'Dividir o aporte',
-    NoAction: 'Nenhum cenário elegível',
+    NoAction: 'Sem distribuição definida',
   }[decisionType]
 
   return (
-    <section className={`mb-5 rounded-xl border-l-4 bg-slate-50 px-4 py-3 ${noAction ? 'border-slate-400' : 'border-emerald-500'}`}>
-      <p className={`text-xs font-bold uppercase tracking-[.14em] ${noAction ? 'text-slate-600' : 'text-emerald-700'}`}>
-        {noAction ? 'Resultado da análise' : 'Recomendação'}
+    <section className={`mb-5 rounded-xl border-l-4 bg-slate-50 px-4 py-3 ${grounded ? 'border-emerald-500' : 'border-slate-400'}`}>
+      <p className={`text-xs font-bold uppercase tracking-[.14em] ${grounded ? 'text-emerald-700' : 'text-slate-600'}`}>
+        {noAction ? 'Análise inconclusiva' : grounded ? 'Recomendação fundamentada' : 'Cenário de alocação'}
       </p>
       <h2 className="mt-1 text-lg font-semibold text-slate-900">{title}</h2>
-      {primaryNeed && <p className="mt-1 text-sm text-slate-600">
+      {!noAction && !grounded && <p className="mt-1 text-sm text-slate-600">A distribuição ilustra o efeito na carteira. As evidências não confirmam uma oportunidade de compra superior.</p>}
+      {!noAction && primaryNeed && <p className="mt-1 text-sm text-slate-600">
         {primaryNeedClassLabels[primaryNeed.assetClass] ?? primaryNeed.assetClass}
         {' · '}<strong className="font-semibold text-slate-800">{points.format(primaryNeed.gapPercentagePoints)} p.p.</strong> abaixo da meta
       </p>}
@@ -164,8 +166,8 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
         </div>
 
         <div className="min-w-0">{completed ? <>
-          {completed.decision && <Recommendation decision={completed.decision} />}
-          <div className="flex justify-between"><div><p className="text-xs font-semibold uppercase tracking-[.14em] text-slate-500">Alocação calculada</p><h2 className="mt-1 text-lg font-semibold">Cenário de distribuição</h2><p className="mt-1 max-w-xl text-xs leading-5 text-slate-500">O cálculo considera necessidade da classe, peso atual, diversificação, concentração e aportes recentes. Altere o valor acima para simular outro cenário.</p></div><strong>{money(completed.allocatedAmount, privacyHidden)}</strong></div>
+          {completed.decision && <Recommendation decision={completed.decision} conclusion={completed.analysis?.conclusion} />}
+          <div className="flex justify-between"><div><p className="text-xs font-semibold uppercase tracking-[.14em] text-slate-500">Alocação calculada</p><h2 className="mt-1 text-lg font-semibold">Cenário de distribuição</h2><p className="mt-1 max-w-xl text-xs leading-5 text-slate-500">As metas orientam a comparação. O cálculo respeita o orçamento, os bloqueios e as quantidades negociáveis quando há preço. Altere o valor acima para simular outro cenário.</p></div><strong>{money(completed.allocatedAmount, privacyHidden)}</strong></div>
           <div className="mt-4 space-y-4">{completed.classAllocations?.map(item => <div key={`class-${item.assetClass}`} className="rounded-xl border border-dashed border-amber-300 p-3">
             <div className="flex justify-between text-sm"><strong>{classLabels[item.assetClass] ?? 'Classe de ativos'}</strong><span>{money(item.amount, privacyHidden)}</span></div>
             <div className="mt-2 h-2 rounded-full bg-slate-100"><div className="h-full rounded-full bg-amber-400" style={{ width: `${Math.min(item.amount / completed.requestedAmount * 100, 100)}%` }} /></div>
@@ -192,9 +194,9 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
           </p>}
           {!completed && !pending ? <p className="mt-4 text-sm leading-6 text-slate-500">Gere um cenário para ver os critérios e o contexto usados pelo Prumo.</p> : pending ? <div className="mt-4 space-y-3"><div className="h-3 motion-safe:animate-pulse rounded bg-slate-200" /><div className="h-3 motion-safe:animate-pulse rounded bg-slate-200" /><div className="h-3 w-3/5 motion-safe:animate-pulse rounded bg-slate-200" /></div>
             : <div className="mt-4 space-y-3 text-sm text-slate-600"><p className={`flex gap-3 font-semibold ${isFallback ? 'text-amber-700' : 'text-emerald-700'}`}><FontAwesomeIcon icon={isFallback ? faTriangleExclamation : faCircleCheck} className="mt-1" /><span>{contextMessage}</span></p>
-              {!isFallback && confidence && <p className="text-xs">A IA indicou confiança <strong>{confidence}</strong> na distribuição inicial do aporte. Essa avaliação não prevê retorno.</p>}
+              {!isFallback && completed?.analysis?.conclusion === 'Grounded' && confidence && <p className="text-xs">A IA indicou confiança <strong>{confidence}</strong> na distribuição inicial do aporte. Essa avaliação não prevê retorno.</p>}
               {!isFallback && !privacyHidden && completed?.analysis?.reviewConsiderations?.length ? <details className="text-xs leading-5">
-                <summary className="cursor-pointer font-semibold">O que pesou na revisão</summary>
+                <summary className="cursor-pointer font-semibold">{completed.analysis.conclusion === 'Allocation' ? 'Comparação da IA e limitações' : 'O que pesou na revisão'}</summary>
                 <ul className="mt-2 list-disc space-y-1 pl-4">{completed.analysis.reviewConsiderations.map((text, index) => <li key={index}>{translateContributionContext(text)}</li>)}</ul>
               </details> : null}
               <ContributionContext reasons={(completed?.reasons ?? []).map(displayReason)} />{completed?.avoidedCandidates?.length ? <details className="border-t border-slate-100 pt-3"><summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-semibold uppercase tracking-[.14em] text-slate-500"><FontAwesomeIcon icon={faCircleInfo} />Alternativas consideradas</summary><div className="mt-3 space-y-2 text-xs">{completed.avoidedCandidates.slice(0, 3).map(candidate => <div key={candidate.assetId}><p><strong>{candidate.ticker}:</strong> {displayReason(translateContributionContext(candidate.reason))}</p>{!privacyHidden && <PositionPrice comparison={candidate.priceComparison} />}</div>)}</div></details> : null}</div>}

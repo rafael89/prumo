@@ -164,6 +164,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         }).ToArray();
         var selectedAssetIds = allocations.Where(x => x.AssetId is not null).Select(x => x.AssetId!.Value).ToHashSet();
         var avoidedCandidates = Array.Empty<object>();
+        var conclusion = ExtractMetadataString(item.MetadataJson, "conclusion");
         var reviewConsiderations = ExtractMetadataBool(item.MetadataJson, "reviewAccepted")
             ? ExtractMetadataStrings(item.MetadataJson, "reviewConsiderations").Take(3)
                 .Select(text => ContributionText.NormalizeCandidateKeys(ContributionText.NormalizeAssetClassNames(text), workItem?.Candidates ?? []))
@@ -172,14 +173,18 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         if (workItem is not null)
         {
             var mentions = System.Text.RegularExpressions.Regex.Matches(
-                string.Join(" ", reviewConsiderations.Prepend(item.Reasoning)), @"[\w]+(?:[.-]\w+)*")
+                string.Join(" ", reviewConsiderations.Prepend(item.Reasoning).Append(ExtractMetadataString(item.MetadataJson, "reviewReason")).Append(ExtractMetadataString(item.MetadataJson, "proposalReason"))), @"[\w]+(?:[.-]\w+)*")
                 .Select(m => m.Value).Distinct(StringComparer.OrdinalIgnoreCase)
                 .Select((ticker, index) => (ticker, index))
                 .ToDictionary(x => x.ticker, x => x.index, StringComparer.OrdinalIgnoreCase);
-            var classesWithoutBudget = workItem?.Candidates?.GroupBy(x => x.AssetClass)
+            var classesWithoutBudget = workItem.Candidates.GroupBy(x => x.AssetClass)
                 .Where(group => group.All(candidate => candidate.ClassBudget <= 0))
                 .Select(group => group.Key).ToHashSet();
-            avoidedCandidates = workItem?.Baseline?.AvoidedCandidates
+            // A local first choice may become an alternative after the independent review.
+            var displaced = workItem.Candidates.Where(c => c.EligibleForContribution && mentions.ContainsKey(c.Ticker))
+                .Select(c => new AvoidedCandidate(c.AssetId, c.Ticker, c.AssetClass, ContributionAvoidanceReasonType.LowerPriority,
+                    ContributionGuidanceCalculator.AlternativeContext(c), []));
+            avoidedCandidates = workItem.Baseline.AvoidedCandidates.Concat(displaced)
                 .Where(x => !selectedAssetIds.Contains(x.AssetId))
                 .GroupBy(x => x.AssetId)
                 .Select(x => x.First())
@@ -191,7 +196,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                     x.Ticker,
                     assetClass = (int)x.AssetClass,
                     priceComparison = candidatesByAsset?[x.AssetId].FirstOrDefault()?.ComparePrice(),
-                    reason = x.ReasonType == ContributionAvoidanceReasonType.LowerPriority && classesWithoutBudget?.Contains(x.AssetClass) == true
+                    reason = x.ReasonType == ContributionAvoidanceReasonType.LowerPriority && classesWithoutBudget.Contains(x.AssetClass)
                         ? ContributionText.ClassWithoutBudgetReason
                         : ContributionText.NormalizeAssetClassNames(x.Reason)
                 })
@@ -260,10 +265,11 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 reasons = Array.Empty<string>(),
                 missingData = Array.Empty<string>()
             },
-            reasons = new[] { DecisionReason(decision?.DecisionEvidence), string.IsNullOrWhiteSpace(item.Reasoning) ? null : ContributionText.NormalizeAssetClassNames(item.Reasoning), sectorImpact }.Where(x => !string.IsNullOrWhiteSpace(x)).Cast<string>().ToArray(),
+            reasons = new[] { aiGeneratedAllocation ? null : DecisionReason(decision?.DecisionEvidence), string.IsNullOrWhiteSpace(item.Reasoning) ? null : ContributionText.NormalizeAssetClassNames(item.Reasoning), sectorImpact }.Where(x => !string.IsNullOrWhiteSpace(x)).Cast<string>().ToArray(),
             evidence = allocations.SelectMany(x => x.evidence).Distinct().ToArray(),
             analysis = new
             {
+                conclusion = conclusion ?? (allocated > 0 ? "Allocation" : "Inconclusive"),
                 generatedAt = item.GeneratedAt,
                 engineVersion = item.EngineVersion,
                 optimizerVersion = ExtractMetadataString(item.MetadataJson, "optimizerVersion"),

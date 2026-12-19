@@ -87,12 +87,12 @@ public sealed class HttpContributionIntelligenceProvider : IContributionIntellig
         return new(payload.Decision ?? string.Empty,
             payload.Allocations?.Select(item => new AllocationProposalAllocation(new CandidateKey(item.CandidateKey ?? string.Empty), item.Amount)).ToArray() ?? Array.Empty<AllocationProposalAllocation>(),
             payload.Reason ?? string.Empty, payload.Considerations ?? Array.Empty<string>(), ContributionIntelligenceAvailability.IntelligenceAvailable,
-            new("R5-ai-allocation-v2", "contribution-composition-review", ContributionIntelligencePrompt.AllocationReviewVersion, "HTTP", settings.Model, DateTimeOffset.UtcNow));
+            new("R5-ai-allocation-v2", "contribution-composition-review", ContributionIntelligencePrompt.AllocationReviewVersion, "HTTP", settings.Model, DateTimeOffset.UtcNow)) { Support = payload.Support ?? [] };
     }
 
     private sealed record Request(string Model, string Prompt);
     private sealed record SelectionPayload(string? SelectedScenarioKey, string? Reason, IReadOnlyList<string>? Considerations);
     private sealed record AllocationProposalPayload(string? DecisionType, IReadOnlyList<AllocationPayload>? Allocations, string? Reason, IReadOnlyList<string>? PrimaryFactors, string? Confidence);
-    private sealed record AllocationReviewPayload(string? Decision, IReadOnlyList<AllocationPayload>? Allocations, string? Reason, IReadOnlyList<string>? Considerations);
+    private sealed record AllocationReviewPayload(string? Decision, IReadOnlyList<AllocationPayload>? Allocations, string? Reason, IReadOnlyList<string>? Considerations, AllocationSupport[]? Support);
     private sealed record AllocationPayload(string? CandidateKey, decimal Amount);
 }

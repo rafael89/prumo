@@ -153,7 +153,7 @@ public sealed class ContributionGuidanceControllerTests
     }
 
     [Fact]
-    public async Task GenerateIncludesKnownCatalogAssetWithoutCurrentPosition()
+    public async Task GenerateExcludesKnownCatalogAssetWithoutCurrentPosition()
     {
         await using var db = CreateDbContext();
         var (portfolio, targets) = await SeedPortfolioAsync(db);
@@ -171,8 +171,7 @@ public sealed class ContributionGuidanceControllerTests
         var workItem = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson);
         Assert.NotNull(workItem);
         Assert.DoesNotContain("positions", job.CandidatesJson, StringComparison.OrdinalIgnoreCase);
-        var catalog = Assert.Single(workItem!.Candidates, candidate => candidate.Identity.AssetId == catalogAsset.Id && !candidate.HasPosition);
-        Assert.Equal(32.55m, catalog.ToRuntime().UnitPrice);
+        Assert.DoesNotContain(workItem!.Candidates, candidate => candidate.Identity.AssetId == catalogAsset.Id || !candidate.HasPosition);
         Assert.All(workItem.Candidates, candidate => Assert.NotNull(candidate.CandidateIntelligence));
     }
 
@@ -320,7 +319,8 @@ public sealed class ContributionGuidanceControllerTests
         Assert.Equal(keepsBlock, candidate.HasBlock);
         Assert.Equal(keepsBlock, candidate.CandidateIntelligence!.RecentEvents.Any(x => x.EventId == liquidation.Id));
         Assert.Equal(keepsBlock, candidate.CandidateIntelligence.Assessments.Any(x => x.InvestmentEventId == liquidation.Id));
-        Assert.Equal(!keepsBlock, workItem.Baseline.Allocations.Any());
+        Assert.Empty(workItem.Baseline.Allocations);
+        Assert.Equal(!keepsBlock, candidate.ToRuntime().EligibleForContribution);
     }
 
     [Fact]

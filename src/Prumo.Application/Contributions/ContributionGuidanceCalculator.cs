@@ -65,20 +65,11 @@ public sealed class ContributionGuidanceCalculator
 {
     public static IReadOnlyDictionary<AssetClass, decimal> ClassBudgets(decimal amount, PortfolioHealthResult health, IReadOnlyList<GuidancePosition> positions)
     {
-        var total = positions.Sum(p => p.CurrentValue) + amount;
-        var required = health.AllocationDeviations.Any(d => d.Direction == AllocationDeviationDirection.Underweight);
-        return health.AllocationDeviations.ToDictionary(d => d.AssetClass, d =>
-        {
-            if (!required) return amount;
-            var gap = total * d.TargetPercentage / 100 - positions.Where(x => x.AssetClass == d.AssetClass).Sum(x => x.CurrentValue);
-            // Even above target, a class can compete for its strategic share of new money.
-            var strategicShare = amount * d.TargetPercentage / 100;
-            // Round ceilings up individually. The optimizer reconciles the final cent across classes.
-            return Math.Clamp(decimal.Ceiling(Math.Max(gap, strategicShare) * 100) / 100, 0, amount);
-        });
+        // Targets describe the portfolio, not spending limits on the next contribution.
+        return health.AllocationDeviations.ToDictionary(d => d.AssetClass, _ => amount);
     }
 
-    public ContributionGuidance Calculate(ContributionGuidanceInput input, IReadOnlyList<ContributionCandidate>? context = null, ContributionPlanningContext? planning = null)
+    public ContributionGuidance Calculate(ContributionGuidanceInput input, IReadOnlyList<ContributionCandidate>? context = null, ContributionPlanningContext? planning = null, bool prepareOnly = false)
     {
         if (input.PortfolioId == Guid.Empty) throw new ArgumentException("A carteira é obrigatória.", nameof(input.PortfolioId));
         var amount = decimal.Round(input.ContributionAmount, 2, MidpointRounding.AwayFromZero);
@@ -100,8 +91,8 @@ public sealed class ContributionGuidanceCalculator
                 p.ListingCountryCode, p.TradingCurrency, p.FinancialSnapshot)
             { FundType = p.FundType, UnderlyingSectorExposure = p.UnderlyingSectorExposure, IsEstablishingPosition = p.IsEstablishingPosition };
         }).ToArray();
-        var decision = new PortfolioDecisionService().DecideDeterministically(amount, candidates, planning: planning);
-        var selected = decision.RecommendedScenario?.Allocations.ToDictionary(x => x.Key, x => x.Amount) ?? [];
+        var decision = prepareOnly ? null : new PortfolioDecisionService().DecideDeterministically(amount, candidates, planning: planning);
+        var selected = decision?.RecommendedScenario?.Allocations.ToDictionary(x => x.Key, x => x.Amount) ?? [];
         var allocations = new List<ContributionAllocation>();
         var avoided = new List<AvoidedCandidate>();
         foreach (var candidate in candidates)
@@ -117,20 +108,37 @@ public sealed class ContributionGuidanceCalculator
                 avoided.Add(new(id, candidate.Ticker, candidate.AssetClass, ContributionAvoidanceReasonType.ClassNotNeeded, ContributionText.ClassWithoutBudgetReason, []));
             else
                 avoided.Add(new(id, candidate.Ticker, candidate.AssetClass, ContributionAvoidanceReasonType.LowerPriority,
-                    candidate.RecentContributionCount > 0
-                        ? $"O ativo recebeu {candidate.RecentContributionCount} aporte(s) recentemente e ficou fora da composição escolhida."
-                        : "O ativo ficou fora da composição escolhida após comparar metas, concentração e limites disponíveis.", evidence));
+                    AlternativeContext(candidate), evidence));
         }
-        var reasons = decision.Reasons.ToList();
+        var reasons = decision?.Reasons.ToList() ?? [];
         foreach (var d in input.Health.AllocationDeviations.Where(d => d.Direction == AllocationDeviationDirection.Underweight
                      && positions.All(x => x.AssetClass != d.AssetClass)))
             reasons.Add($"A classe {ContributionText.AssetClassLabel(d.AssetClass)} não possui ativo elegível cadastrado.");
         var status = positions.Length == 0 ? ContributionGuidanceStatus.EmptyPortfolio : budgets.Count == 0 ? ContributionGuidanceStatus.NoNeeds
-            : allocations.Count == 0 ? ContributionGuidanceStatus.NoEligibleCandidates : ContributionGuidanceStatus.Calculated;
+            : allocations.Count == 0 && !(prepareOnly && candidates.Any(c => c.EligibleForContribution)) ? ContributionGuidanceStatus.NoEligibleCandidates : ContributionGuidanceStatus.Calculated;
         var style = allocations.Count switch { 0 => ContributionAllocationStyle.NoAllocation, 1 => ContributionAllocationStyle.Concentrated, _ => ContributionAllocationStyle.Distributed };
         return new(status, input.PortfolioId, amount, allocations, avoided, amount - allocations.Sum(x => x.Amount), style, reasons,
             input.Assessments.Select(x => x.Evidence).OfType<string>().Distinct().ToArray(), input.Health.PolicyVersion,
             input.Assessments.Select(a => a.AssessmentVersion).Distinct().ToArray(), DateTimeOffset.UtcNow);
+    }
+
+    public static string AlternativeContext(ContributionCandidate candidate)
+    {
+        var label = ContributionText.AssetClassLabel(candidate.AssetClass);
+        var weight = candidate.CurrentWeight.ToString("0.##", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+        var context = $"{label} · {weight}% da carteira.";
+        if (ContributionOptimizer.HasLiquidation(candidate)) return context + " Há um evento de liquidação no Radar.";
+        if (ContributionOptimizer.RadarRisk(candidate) > 0) return context + " Há cautela ativa no Radar.";
+        var conflicts = candidate.CandidateIntelligence?.MetricEvidence
+            .Where(m => m.Status == MetricEvidenceResolutionStatus.Conflict)
+            .Select(m => m.Metric switch
+            {
+                "NetIncome" => "lucro", "TotalDebt" => "dívida", "Equity" => "patrimônio líquido",
+                "Revenue" => "receita", "Cash" => "caixa", "Ebitda" => "EBITDA", _ => "outros indicadores"
+            }).Distinct().ToArray();
+        if (conflicts is { Length: > 0 }) return context + $" Há divergências em {string.Join(", ", conflicts)}.";
+        if (candidate.RecentContributionCount > 0) return context + $" Aportes recentes: {candidate.RecentContributionCount}.";
+        return context;
     }
 
     public static string AllocationReason(ContributionCandidate candidate, decimal amount)

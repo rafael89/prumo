@@ -80,16 +80,16 @@ public sealed class ContributionOptimizerTests
     }
 
     [Fact]
-    public void Budget_valid_but_inferior_revision_cannot_replace_the_balanced_plan()
+    public void Independent_revision_reports_concentration_without_veto_by_local_plan()
     {
         var candidates = Balanced();
         var initial = new PortfolioDecisionService().DecideDeterministically(2000, candidates).RecommendedScenario!.Allocations;
         var review = new AllocationReview("Revise", [new(candidates[0].CandidateKey, 2000)], "Concentrar na primeira classe.",
             [], ContributionIntelligenceAvailability.IntelligenceAvailable, Metadata);
         var result = AllocationReviewResolver.Resolve(initial, review, 2000, candidates);
-        Assert.False(result.ReviewAccepted);
-        Assert.Equal(initial, result.FinalAllocations);
-        Assert.Equal("class-deviation", result.QualityCheck!.Code);
+        Assert.True(result.ReviewAccepted);
+        Assert.Equal(2000, Assert.Single(result.FinalAllocations).Amount);
+        Assert.Contains(result.QualityCheck!.Warnings, text => text.Contains("maior posição"));
         Assert.Equal(16.67m, decimal.Round(result.QualityCheck.DeviationDifference, 2));
     }
 
@@ -99,15 +99,13 @@ public sealed class ContributionOptimizerTests
     public async Task Worker_explains_rejection_and_retries_once_before_fallback(bool correctOnRetry)
     {
         var candidates = Balanced();
-        var decision = new PortfolioDecisionService().DecideDeterministically(2000, candidates);
-        var options = ContributionGuidanceWorker.BuildScenarioOptions(decision);
         using var services = new ServiceCollection().BuildServiceProvider();
         using var metrics = new WorkerMetrics();
         using var worker = new ContributionGuidanceWorker(services.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<ContributionGuidanceWorker>.Instance, metrics);
         var provider = new TestProvider(correctOnRetry);
         var operation = worker.ProposeValidatedAllocationAsync(provider, Guid.NewGuid(), 2000, candidates,
-            options, InvestorPolicy.Current, TestContext.Current.CancellationToken);
+            InvestorPolicy.Current, TestContext.Current.CancellationToken);
         if (correctOnRetry)
         {
             var result = await operation;
@@ -116,25 +114,23 @@ public sealed class ContributionOptimizerTests
         }
         else
         {
-            var error = await Assert.ThrowsAsync<ContributionQualityException>(() => operation);
-            Assert.Equal("class-deviation", error.Check.Code);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => operation);
         }
         Assert.Equal(2, provider.Calls);
-        Assert.Contains("desvio", provider.Rejection);
+        Assert.Contains("acima do valor do aporte", provider.Rejection);
     }
 
     [Fact]
     public async Task Worker_accepts_a_small_tradeoff_on_the_first_attempt()
     {
         var candidates = Balanced();
-        var decision = new PortfolioDecisionService().DecideDeterministically(2000, candidates);
         using var services = new ServiceCollection().BuildServiceProvider();
         using var metrics = new WorkerMetrics();
         using var worker = new ContributionGuidanceWorker(services.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<ContributionGuidanceWorker>.Instance, metrics);
         var provider = new TestProvider(false, Proposal(new(candidates[0].CandidateKey, 1100), new(candidates[1].CandidateKey, 900)));
         var result = await worker.ProposeValidatedAllocationAsync(provider, Guid.NewGuid(), 2000, candidates,
-            ContributionGuidanceWorker.BuildScenarioOptions(decision), InvestorPolicy.Current, TestContext.Current.CancellationToken);
+            InvestorPolicy.Current, TestContext.Current.CancellationToken);
         Assert.Equal(0, result.RetryCount);
         Assert.Equal(1, provider.Calls);
         Assert.Contains(result.Allocations, a => a.Amount == 1100);
@@ -150,12 +146,13 @@ public sealed class ContributionOptimizerTests
         public Task<AllocationProposal> ProposeAllocationAsync(Guid portfolioId, decimal amount, IReadOnlyList<ContributionCandidate> candidates,
             IReadOnlyList<ContributionScenarioOption> references, InvestorPolicy? policy = null, string? rejectionReason = null, CancellationToken cancellationToken = default)
         {
+            Assert.Empty(references);
             Calls++;
             Rejection = rejectionReason;
             if (Calls == 1 && first is not null) return Task.FromResult(first);
             return Task.FromResult(correctOnRetry && Calls == 2
                 ? Proposal(new(candidates[0].CandidateKey, 1000), new(candidates[1].CandidateKey, 1000))
-                : Proposal(new AllocationProposalAllocation(candidates[0].CandidateKey, amount)));
+                : Proposal(new AllocationProposalAllocation(candidates[0].CandidateKey, amount + 1)));
         }
     }
 

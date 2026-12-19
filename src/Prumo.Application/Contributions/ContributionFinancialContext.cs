@@ -10,7 +10,48 @@ public static class ContributionFinancialContext
         return m.ReferenceDate > today || m.ReferencePeriod > today || m.ObservedAt > asOf || m.ExtractedAt > asOf;
     }
 
-    private static string Status(MetricEvidenceResolution row, CandidateIntelligence intelligence, DateTimeOffset asOf)
+    // Apply the same exclusions to local ranking and both AI passes.
+    public static ContributionCandidate AsOf(ContributionCandidate candidate, DateTimeOffset at)
+    {
+        var today = DateOnly.FromDateTime(at.UtcDateTime);
+        var intel = candidate.CandidateIntelligence;
+        var invalid = intel?.MetricEvidence.Where(row => Status(row, intel, at) != "Available")
+            .Select(row => row.Metric).ToHashSet() ?? [];
+        var snapshot = candidate.FinancialSnapshot;
+        if (snapshot?.ReferenceDate > today || snapshot?.ObservedAt > at) snapshot = null;
+        if (snapshot != null && invalid.Count > 0)
+            snapshot = snapshot with
+            {
+                NetIncome = invalid.Contains("NetIncome") ? null : snapshot.NetIncome,
+                Equity = invalid.Contains("Equity") ? null : snapshot.Equity,
+                TotalDebt = invalid.Contains("TotalDebt") ? null : snapshot.TotalDebt,
+                Cash = invalid.Contains("Cash") ? null : snapshot.Cash,
+                Roe = invalid.Contains("Roe") ? null : snapshot.Roe,
+                PriceEarnings = invalid.Contains("PriceEarnings") ? null : snapshot.PriceEarnings,
+                PriceBook = invalid.Contains("PriceBook") ? null : snapshot.PriceBook,
+                EvEbitda = invalid.Contains("EvEbitda") ? null : snapshot.EvEbitda,
+                DividendYield = invalid.Contains("DividendYield") ? null : snapshot.DividendYield,
+                Revenue = invalid.Contains("Revenue") ? null : snapshot.Revenue,
+                Ebitda = invalid.Contains("Ebitda") ? null : snapshot.Ebitda,
+                Roic = invalid.Contains("Roic") ? null : snapshot.Roic,
+                NetMargin = invalid.Contains("NetMargin") ? null : snapshot.NetMargin
+            };
+        if (intel?.History is { } history)
+            intel = intel with { History = history with
+            {
+                Trends = history.Trends.Where(t => t.Date <= today && t.PreviousDate <= today && !invalid.Contains(t.Metric)).ToArray(),
+                Multiples = history.Multiples.Where(m => !(m.Date > today || m.NavDate > today) && !invalid.Contains(m.Metric)
+                    && !(m.Metric == "PriceBook" && invalid.Contains("NAVPerShare"))).ToArray(),
+                Distributions = history.Distributions?.PriceDate > today ? null : history.Distributions
+            }};
+        if (intel != null)
+            intel = intel with { Assessments = intel.Assessments.Where(a => !a.EvidenceReferences.Any(r => r.OccurredAt > at)).ToArray() };
+        return candidate with { AnalysisAt = at, FinancialSnapshot = snapshot, CandidateIntelligence = intel,
+            CurrentAssessments = intel?.Assessments ?? candidate.CurrentAssessments,
+            MatchingCloseDate = candidate.MatchingCloseDate > today ? null : candidate.MatchingCloseDate };
+    }
+
+    internal static string Status(MetricEvidenceResolution row, CandidateIntelligence intelligence, DateTimeOffset asOf)
     {
         if (row.Status == MetricEvidenceResolutionStatus.Conflict) return "Conflict";
         if (row.Status != MetricEvidenceResolutionStatus.Resolved || row.Canonical is not { } m) return "Unavailable";
@@ -57,10 +98,79 @@ public static class ContributionFinancialContext
         return result;
     }
 
+    // A confidence label alone cannot establish a financial opportunity.
+    public static string Conclusion(IReadOnlyList<ContributionCandidate> candidates,
+        IReadOnlyList<CandidateAllocation> allocations, AllocationReview? acceptedReview, DateTimeOffset at)
+    {
+        if (allocations.Count == 0) return "Inconclusive";
+        if (acceptedReview is not { Support.Count: > 0 } review || string.IsNullOrWhiteSpace(review.Reason))
+            return "Allocation";
+        var selected = candidates.Where(c => allocations.Any(a => a.Key == c.CandidateKey)).ToArray();
+        if (selected.Length != allocations.Count) return "Allocation";
+        var text = string.Join(" ", review.Considerations.Prepend(review.Reason));
+        bool Mentioned(ContributionCandidate c) => System.Text.RegularExpressions.Regex.IsMatch(text,
+            $@"\b{System.Text.RegularExpressions.Regex.Escape(c.Ticker)}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var alternatives = candidates.Where(c => c.EligibleForContribution && !selected.Contains(c)).ToArray();
+        var otherClasses = alternatives.Where(c => selected.All(s => s.AssetClass != c.AssetClass)).ToArray();
+        var comparable = otherClasses.Length > 0 ? otherClasses : alternatives;
+        if (comparable.Length > 0 && !comparable.Any(Mentioned)) return "Allocation";
+        if (!text.Contains("risco", StringComparison.OrdinalIgnoreCase) || !selected.All(Mentioned)) return "Allocation";
+
+        var today = DateOnly.FromDateTime(at.UtcDateTime);
+        if (review.Support.Any(f => f is null || !selected.Any(c => string.Equals(c.Ticker, f.Ticker, StringComparison.OrdinalIgnoreCase))))
+            return "Allocation";
+        bool Explains(params string[] terms) => terms.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase));
+        foreach (var c in selected)
+        {
+            if (!c.EligibleForContribution || ContributionOptimizer.HasLiquidation(c) || c.UnitPrice is not > 0 || c.MatchingCloseDate is not { } close
+                || close > today || close < today.AddDays(-35) || c.CandidateIntelligence is not { } intel)
+                return "Allocation";
+            var fundamental = false;
+            var multiple = false;
+            foreach (var fact in review.Support.Where(x => string.Equals(x.Ticker, c.Ticker, StringComparison.OrdinalIgnoreCase)))
+            {
+                var row = intel.MetricEvidence.FirstOrDefault(x => x.Metric == fact.Metric);
+                if (row != null && Status(row, intel, at) != "Available") return "Allocation";
+                var verified = row?.Canonical?.Value == fact.Value;
+                if (fact.Metric is "PriceEarnings" or "PriceBook" or "EvEbitda")
+                {
+                    if (fact.Value <= 0 || (c.AssetType == AssetType.Fii && fact.Metric != "PriceBook")) return "Allocation";
+                    var historical = intel.History?.Multiples.Any(x => x.Metric == fact.Metric && x.Value == fact.Value
+                        && x.Date >= today.AddDays(-35) && x.Date <= today && !(x.NavDate > today)
+                        && (x.Metric != "PriceBook" || !intel.MetricEvidence.Any(m => m.Metric == "NAVPerShare" && Status(m, intel, at) != "Available")));
+                    if (!verified && historical != true) return "Allocation";
+                    multiple |= fact.Metric switch
+                    {
+                        "PriceBook" => Explains("P/VP", "patrimonial"),
+                        "PriceEarnings" => Explains("P/L", "preço sobre lucro"),
+                        _ => Explains("EV/EBITDA")
+                    };
+                }
+                else if (!verified) return "Allocation";
+                else if (fact.Value > 0)
+                    fundamental |= fact.Metric switch
+                    {
+                        "NetIncome" => Explains("lucro", "resultado líquido"),
+                        "RecurringIncome" => Explains("recorrente"),
+                        "DistributionCoverage" => Explains("cobertura"),
+                        "Revenue" when c.AssetType == AssetType.Stock => Explains("receita"),
+                        "Ebitda" when c.AssetType == AssetType.Stock => Explains("EBITDA"),
+                        "Roe" when c.AssetType == AssetType.Stock => Explains("ROE", "retorno sobre o patrimônio"),
+                        "Roic" when c.AssetType == AssetType.Stock => Explains("ROIC", "capital investido"),
+                        "NetMargin" when c.AssetType == AssetType.Stock => Explains("margem"),
+                        _ => false
+                    };
+            }
+            if (!fundamental || !multiple) return "Allocation";
+        }
+        return "Grounded";
+    }
+
     public static string[] Limitations(ContributionCandidate candidate, DateTimeOffset asOf)
     {
         var intel = candidate.CandidateIntelligence;
         var warnings = new List<string>();
+        if (ContributionOptimizer.HasLiquidation(candidate)) warnings.Add("Há um evento de liquidação no Radar. Confira as condições antes de aportar.");
         if (candidate.AssetType is not (AssetType.Stock or AssetType.Fii or AssetType.Etf)) return [];
         if (candidate.UnitPrice is not > 0) warnings.Add("Sem preço local.");
         else if (candidate.MatchingCloseDate < DateOnly.FromDateTime(asOf.UtcDateTime).AddDays(-35)) warnings.Add("O fechamento local tem mais de 35 dias.");

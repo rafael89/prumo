@@ -91,28 +91,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                     IsEstablishingPosition = isEstablishing
                 };
             }).ToList();
-        var positionAssetIds = portfolio.Positions.Select(x => x.AssetId).ToHashSet();
-        var targetClasses = targets.Select(x => x.AssetClass).ToHashSet();
-        var catalogCandidates = await db.Assets.AsNoTracking().WithContributionFinancials(db)
-            .Include(x => x.GeographicExposures).Include(x => x.CurrencyExposures)
-            .Where(x => x.IsActive && (targetClasses.Contains(x.AssetClass) || targetClasses.Contains(AssetClass.International) && x.AssetType == AssetType.Etf) && !positionAssetIds.Contains(x.Id))
-            .OrderBy(x => x.Ticker)
-            .ToListAsync(ct);
-        var positions = existingPositions.Concat(catalogCandidates.Select(asset =>
-        {
-            var deviation = health.AllocationDeviations.FirstOrDefault(x => x.AssetClass == asset.AssetClass);
-            var assetClass = asset.AssetType == AssetType.Etf ? AssetClass.International : asset.AssetClass;
-            var fundType = SectorExposureSemantics.InferFundType(asset.AssetType, asset.Sector);
-            return new GuidancePosition(asset.Id, asset.Ticker, assetClass, 0, 0, asset.AssetType, asset.Sector,
-                HasPosition: false, AllocationNeedScore: requiresRebalance ? ScoreNeed(deviation?.TargetPercentage ?? 0, deviation?.CurrentPercentage ?? 0) : 0m,
-                UnderweightScore: 100, SectorCategory: asset.SectorCategory,
-                GeographicExposureCoverage: asset.GeographicExposureCoverage,
-                GeographicExposures: asset.GeographicExposures.Select(e => new KnownGeographicExposure(e.CountryCode, e.Percentage, e.Source.ToString(), e.SourceReference, e.ObservedAt)).ToArray(),
-                EconomicCurrencyExposureCoverage: asset.EconomicCurrencyExposureCoverage,
-                CurrencyExposures: asset.CurrencyExposures.Select(e => new KnownCurrencyExposure(e.CurrencyCode, e.Percentage, e.Source.ToString(), e.SourceReference, e.ObservedAt)).ToArray(),
-                ListingCountryCode: asset.ListingCountryCode, TradingCurrency: asset.TradingCurrency, FinancialSnapshot: DocumentFinancialQualityResolver.Resolve(asset))
-            { FundType = fundType, UnderlyingSectorExposure = SectorExposureSemantics.IsFundOfFunds(fundType, asset.Sector) ? UnderlyingSectorExposure.Unavailable : new(UnderlyingSectorExposureStatus.Available) };
-        })).ToList();
+        var positions = existingPositions;
         var ids = positions.Select(x => x.AssetId).ToHashSet();
         var assessments = await db.PortfolioAssessments.AsNoTracking().AsSplitQuery()
             .Include(x => x.InvestmentEvent!).ThenInclude(x => x.AffectedAssets)
@@ -124,7 +103,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                     || x.InvestmentEvent.RadarDetails != null)
                 && x.InvestmentEvent.AffectedAssets.Any(a => ids.Contains(a.Id))).ToListAsync(ct);
         assessments = (await current.EnsureFreshAsync(portfolio, targets, assessments, ct))
-            .Where(x => x.InvestmentEvent is { } source && x.Status != AssessmentStatus.Closed
+            .Where(x => x.InvestmentEvent is { } source && !(EventDate(source) > now) && x.Status != AssessmentStatus.Closed
                 && (RadarAttentionNowPolicy.RequiresAttention(x) || x.CapitalDecisionImpact == CapitalDecisionImpact.Favor
                     || (EventDate(source) >= eventCutoff && EventDate(source) <= now)))
             .ToList();
@@ -151,7 +130,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             .ToListAsync(ct);
 
         var deviations = health.AllocationDeviations.GroupBy(x => x.AssetClass).ToDictionary(x => x.Key, x => x.First());
-        var assetsById = portfolio.Positions.Where(x => x.Asset is not null).Select(x => x.Asset!).Concat(catalogCandidates).DistinctBy(x => x.Id).ToDictionary(x => x.Id);
+        var assetsById = portfolio.Positions.Where(x => x.Asset is not null).Select(x => x.Asset!).DistinctBy(x => x.Id).ToDictionary(x => x.Id);
         var publicationDates = recentEvents.ToDictionary(x => x.Event.Id, x => x.PublishedAt);
         var eventsByAsset = recentEvents.Where(x => !TradingAlertPolicy.IsExpired(x.Event.RadarDetails, now))
             .SelectMany(x => x.Event.AffectedAssets.Where(a => contextualAssetIds.Contains(a.Id)).Select(a => (a.Id, x.Event)))
@@ -161,9 +140,8 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
         var prices = portfolio.Positions.Where(x => x.CurrentPrice > 0)
             .ToDictionary(x => x.AssetId, x => x.CurrentPrice!.Value);
         var today = DateOnly.FromDateTime(now.UtcDateTime);
-        var catalogIds = catalogCandidates.Select(x => x.Id).ToArray();
         var holdings = portfolio.Positions.ToDictionary(x => x.AssetId);
-        var quoteIds = catalogIds.Concat(prices.Keys).Distinct().ToArray();
+        var quoteIds = prices.Keys.ToArray();
         var closeDates = new Dictionary<Guid, DateOnly>();
         if (quoteIds.Length > 0)
         {
@@ -174,7 +152,6 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                 .ToListAsync(ct);
             foreach (var price in latest)
             {
-                if (!holdings.ContainsKey(price.AssetId)) prices[price.AssetId] = price.Close;
                 if (prices.GetValueOrDefault(price.AssetId) == price.Close)
                     closeDates[price.AssetId] = price.PriceDate;
             }
@@ -222,8 +199,9 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
         }).ToArray();
 
         candidates = await ContributionHistoryQueries.EnrichAsync(db, candidates, assetsById, now, ct);
+        candidates = candidates.Select(c => ContributionFinancialContext.AsOf(c, now)).ToArray();
         var planning = await ContributionPlanningQueries.BuildAsync(db, portfolioId, canonicalTransactions, candidates, health, now, ct);
-        var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates, planning);
+        var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates, planning, prepareOnly: true);
         var intelligenceContextKey = ContributionIntelligenceContextKeyCalculator.Calculate(inputs, candidates);
         return new(intelligenceContextKey, baseline, positions, candidates, planning);
     }

@@ -100,4 +100,59 @@ public sealed class ContributionFinancialContextTests
         Assert.Equal("Risco relevante", Assert.Single(review.GetProperty("assessments").EnumerateArray()).GetProperty("summary").GetString());
         Assert.Equal(3, review.GetProperty("omittedAssessmentCount").GetInt32());
     }
+
+    [Fact]
+    public void Grounded_requires_confirmed_operating_and_price_evidence_risk_and_comparison()
+    {
+        var stock = Stock(Row("NetIncome", 120)) with { UnitPrice = 10, MatchingCloseDate = Date };
+        stock = stock with { CandidateIntelligence = stock.CandidateIntelligence! with
+        {
+            History = new([], [new("PriceEarnings", Date, 9, 12, 10, 11, 4, "local")])
+        }};
+        var fund = stock with { Identity = CandidateIdentity.Known(Guid.NewGuid()), Ticker = "TEST11",
+            AssetClass = AssetClass.Fii, AssetType = AssetType.Fii };
+        var review = new AllocationReview("Confirm", [],
+            "TEST3 tem lucro positivo e P/L abaixo da mediana. TEST11 tem risco de crédito e cobertura incerta.",
+            ["O risco de queda do lucro limita a comparação."], ContributionIntelligenceAvailability.IntelligenceAvailable,
+            new("test", "test", "test", "test", "test", DateTimeOffset.UtcNow))
+        { Support = [new("TEST3", "NetIncome", 120), new("TEST3", "PriceEarnings", 9)] };
+        string Evaluate(ContributionCandidate c, AllocationReview? r) =>
+            ContributionFinancialContext.Conclusion([c, fund], [new(c.Identity, 100)], r, DateTimeOffset.UtcNow);
+        Assert.Equal("Grounded", Evaluate(stock, review));
+        Assert.Equal("Allocation", Evaluate(stock, null));
+        Assert.Equal("Allocation", Evaluate(stock with { MatchingCloseDate = null }, review));
+        Assert.Equal("Allocation", Evaluate(stock with { MatchingCloseDate = Date.AddDays(-60) }, review));
+        Assert.Equal("Allocation", Evaluate(stock, review with { Reason = "TEST3 está abaixo da meta." }));
+        Assert.Equal("Allocation", Evaluate(stock, review with { Support = [review.Support[1]] }));
+        Assert.Equal("Allocation", Evaluate(stock, review with { Support = [new("TEST3", "NetIncome", 121), review.Support[1]] }));
+        Assert.Equal("Allocation", Evaluate(stock, review with { Support = [new("TEST3", "DividendYield", 25)] }));
+        Assert.Equal("Inconclusive", ContributionFinancialContext.Conclusion([stock], [], review, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public void Above_target_fund_can_receive_the_entire_budget_on_review_with_verified_evidence()
+    {
+        var fund = Stock(Row("NetIncome", 500), Row("PriceBook", .92m)) with
+        {
+            AssetType = AssetType.Fii, AssetClass = AssetClass.Fii, Ticker = "TEST11", UnitPrice = 10,
+            MatchingCloseDate = Date, CurrentValue = 10000, CurrentClassWeight = 80, TargetClassWeight = 70,
+            ClassBudget = 4500, RecentContributionCount = 1
+        };
+        var stock = Stock() with { CurrentValue = 20000, ClassBudget = 4500 };
+        var held = fund with { Identity = CandidateIdentity.Known(Guid.NewGuid()), Ticker = "OTHER11",
+            CurrentValue = 70000, HasBlock = true };
+        ContributionCandidate[] candidates = [fund, stock, held];
+        var review = new AllocationReview("Revise", [new(fund.CandidateKey, 4500)],
+            "TEST11 tem resultado líquido positivo e P/VP de 0,92. TEST3 não tem lucro comparável. O risco é ampliar o excesso em fundos.",
+            [], ContributionIntelligenceAvailability.IntelligenceAvailable,
+            new("test", "test", "test", "test", "test", DateTimeOffset.UtcNow))
+        { Support = [new("TEST11", "NetIncome", 500), new("TEST11", "PriceBook", .92m)] };
+        var result = AllocationReviewResolver.Resolve([new(stock.Identity, 4500)], review, 4500, candidates);
+        Assert.True(result.ReviewAccepted, result.Warning);
+        Assert.Equal(fund.CandidateKey, Assert.Single(result.FinalAllocations).Key);
+        Assert.Equal(4500, result.FinalAllocations[0].Amount);
+        Assert.Equal("Grounded", ContributionFinancialContext.Conclusion(candidates, result.FinalAllocations, review, DateTimeOffset.UtcNow));
+        var generic = review with { Reason = "TEST11 melhora a carteira. TEST3 tem risco." };
+        Assert.Equal("Allocation", ContributionFinancialContext.Conclusion(candidates, result.FinalAllocations, generic, DateTimeOffset.UtcNow));
+    }
 }

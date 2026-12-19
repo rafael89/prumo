@@ -7,7 +7,7 @@ namespace Prumo.Domain.Tests;
 public sealed class ContributionReserveIntegrityTests
 {
     [Theory]
-    [InlineData(200, 0)]
+    [InlineData(200, 200)]
     [InlineData(1000, 200)]
     [InlineData(2000, 800)]
     public void Missing_classes_are_observations_and_do_not_become_generic_allocations(decimal amount, decimal stocks)

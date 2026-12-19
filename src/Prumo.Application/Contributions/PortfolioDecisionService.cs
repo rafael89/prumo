@@ -25,7 +25,7 @@ public sealed class PortfolioDecisionService
         var exposure = PortfolioExposureAggregator.Aggregate(candidates);
         var secondary = PortfolioExposureAggregator.DetectNeeds(candidates, exposure);
         var structuralNeeds = PortfolioExposureAggregator.DetectStructuralNeeds(candidates, exposure);
-        var financial = candidates.Where(x => x.Identity.AssetId is not null).Select(x => CandidateFinancialEvaluator.Evaluate(x.Identity.AssetId!.Value, x.AssetType, x.FinancialSnapshot)).ToArray();
+        var financial = candidates.Where(x => x.Identity.AssetId is not null).Select(x => CandidateFinancialEvaluator.Evaluate(x.Identity.AssetId!.Value, x.AssetType, x.FinancialSnapshot, x.AnalysisAt)).ToArray();
         var needs = candidates.GroupBy(x => x.AssetClass)
             .Select(g => { var first = g.First(); return new PortfolioNeed(g.Key, first.CurrentClassWeight, first.TargetClassWeight, first.TargetClassWeight - first.CurrentClassWeight); })
             .Where(x => x.GapPercentagePoints > 2m).OrderByDescending(x => x.GapPercentagePoints).ThenBy(x => x.AssetClass.ToString(), StringComparer.Ordinal).ToArray();
@@ -137,7 +137,7 @@ public sealed class PortfolioDecisionService
         var secondary = PortfolioExposureAggregator.DetectNeeds(candidates, exposure);
         var structuralNeeds = PortfolioExposureAggregator.DetectStructuralNeeds(candidates, exposure);
         var missing = MissingData(exposure);
-        var financial = candidates.Where(x => x.Identity.AssetId is not null).Select(x => CandidateFinancialEvaluator.Evaluate(x.Identity.AssetId!.Value, x.AssetType, x.FinancialSnapshot)).ToArray();
+        var financial = candidates.Where(x => x.Identity.AssetId is not null).Select(x => CandidateFinancialEvaluator.Evaluate(x.Identity.AssetId!.Value, x.AssetType, x.FinancialSnapshot, x.AnalysisAt)).ToArray();
         var needs = candidates.GroupBy(x => x.AssetClass).Select(g => { var f = g.First(); return new PortfolioNeed(g.Key, f.CurrentClassWeight, f.TargetClassWeight, f.TargetClassWeight - f.CurrentClassWeight); }).Where(x => x.GapPercentagePoints > 2m).OrderByDescending(x => x.GapPercentagePoints).ThenBy(x => x.AssetClass.ToString(), StringComparer.Ordinal).ToArray();
         if (needs.Length == 0) return NoAction(amount, "Não há uma necessidade de alocação suficientemente relevante agora.", secondary, exposure, missing, financial) with { StructuralNeeds = structuralNeeds };
         var byKey = candidates.ToDictionary(x => x.CandidateKey);

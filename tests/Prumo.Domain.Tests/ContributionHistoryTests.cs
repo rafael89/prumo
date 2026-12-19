@@ -82,7 +82,7 @@ public sealed class ContributionHistoryTests
         ContributionCandidate Candidate(string ticker, decimal pe, EconomicSector sector)
         {
             var stock = new ContributionCandidate(CandidateIdentity.Known(Guid.NewGuid()), ticker, AssetClass.BrazilianStock,
-                0, 0, 0, 100, 100, false, [], AssetType.Stock, SectorCategory: sector);
+                10000, 50, 100, 100, 100, false, [], AssetType.Stock, SectorCategory: sector);
             var history = ContributionFinancialHistoryCalculator.Calculate(AssetType.Stock, [
                 Point("PriceEarnings", pe), Point("PriceEarnings", 8, -1), Point("PriceEarnings", 20, -2),
                 Point("PriceEarnings", 10, -3), Point("PriceEarnings", 2, -3) with { Date = Date.AddMonths(-3).AddDays(4) },
@@ -113,7 +113,7 @@ public sealed class ContributionHistoryTests
     {
         ContributionCandidate Stock(string name, decimal current)
         {
-            var c = new ContributionCandidate(CandidateIdentity.Known(Guid.NewGuid()), name, AssetClass.BrazilianStock, 0, 0, 0, 100, 100, false, [], AssetType.Stock);
+            var c = new ContributionCandidate(CandidateIdentity.Known(Guid.NewGuid()), name, AssetClass.BrazilianStock, 10000, 50, 100, 100, 100, false, [], AssetType.Stock);
             var history = ContributionFinancialHistoryCalculator.Calculate(AssetType.Stock,
                 [Point("Revenue", 10, -12), Point("Revenue", current), Point("NetIncome", 10, -12), Point("NetIncome", current)], Now);
             var enriched = c with { CandidateIntelligence = CandidateIntelligence.Unavailable(c) with { History = history } };

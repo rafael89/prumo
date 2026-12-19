@@ -75,13 +75,18 @@ public static class CompositionProjectionEvaluator
             .ToArray();
 }
 
+public sealed record AllocationSupport(string Ticker, string Metric, decimal Value);
+
 public sealed record AllocationReview(
     string Decision,
     IReadOnlyList<AllocationProposalAllocation> Allocations,
     string Reason,
     IReadOnlyList<string> Considerations,
     ContributionIntelligenceAvailability Availability,
-    ContributionIntelligenceMetadata Metadata);
+    ContributionIntelligenceMetadata Metadata)
+{
+    public IReadOnlyList<AllocationSupport> Support { get; init; } = [];
+}
 
 public sealed record AllocationReviewResolution(
     IReadOnlyList<CandidateAllocation> FinalAllocations,
@@ -99,14 +104,19 @@ public static class AllocationReviewResolver
         IReadOnlyList<CandidateAllocation> initialAllocations,
         AllocationReview review,
         decimal contributionAmount,
-        IReadOnlyList<ContributionCandidate> candidates,
-        IReadOnlyList<CandidateAllocation>? reference = null)
+        IReadOnlyList<ContributionCandidate> candidates)
     {
+        if (string.Equals(review.Decision, "NoAction", StringComparison.OrdinalIgnoreCase))
+        {
+            if (review.Allocations.Count != 0 || string.IsNullOrWhiteSpace(review.Reason))
+                return KeepInitial(initialAllocations, "A revisão sem aporte exige uma justificativa e nenhuma alocação.");
+            return new([], initialAllocations.Count > 0, true, "no-action", null);
+        }
         if (string.Equals(review.Decision, "Confirm", StringComparison.OrdinalIgnoreCase))
         {
             if (review.Allocations.Count != 0)
                 return KeepInitial(initialAllocations, "A revisão confirmou a proposta com alocações indevidas; a proposta inicial válida foi preservada.");
-            var confirmation = ContributionQualityValidator.Evaluate(candidates, reference ?? initialAllocations, initialAllocations, review.Reason);
+            var confirmation = ContributionQualityValidator.Evaluate(candidates, [], initialAllocations, review.Reason);
             if (!confirmation.Accepted)
                 return KeepInitial(initialAllocations, confirmation.Explanation) with { QualityCheck = confirmation };
             return new(initialAllocations, false, true, "confirm", null) { QualityCheck = confirmation };
@@ -121,9 +131,7 @@ public static class AllocationReviewResolver
                 new AllocationProposal("Allocate", review.Allocations, review.Reason, Array.Empty<string>(), "medium", review.Availability, review.Metadata),
                 contributionAmount,
                 candidates);
-            var check = ContributionQualityValidator.Evaluate(candidates, initialAllocations, revised, review.Reason);
-            if (check.Accepted && reference is not null)
-                check = ContributionQualityValidator.Evaluate(candidates, reference, revised, review.Reason);
+            var check = ContributionQualityValidator.Evaluate(candidates, [], revised, review.Reason);
             if (!check.Accepted)
                 return new(initialAllocations, false, false, "revise-inferior-kept-initial", check.Explanation) { QualityCheck = check };
             if (string.IsNullOrWhiteSpace(review.Reason))

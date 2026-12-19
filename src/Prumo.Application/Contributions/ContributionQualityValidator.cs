@@ -8,7 +8,7 @@ public sealed record ContributionQualityCheck(bool Accepted, string Code, string
 /// <summary>Compare feasible compositions using local data only. Deltas are percentage points.</summary>
 public static class ContributionQualityValidator
 {
-    public const string Version = "local-composition-v7";
+    public const string Version = "local-composition-v9";
     private const decimal MaterialGap = 2m;
     private const decimal Noise = .01m;
 
@@ -30,22 +30,14 @@ public static class ContributionQualityValidator
                 warnings.Add($"{c.Ticker} possui indicadores conflitantes.");
         }
         // An explicit decision to wait must not be converted into a purchase.
-        if (proposed.Count == 0 || reference.Count == 0)
-            return new(true, proposed.Count == 0 ? "no-action" : "no-reference", "Sem comparação entre compras.", 0, 0, warnings);
+        if (proposed.Count == 0)
+            return new(true, "no-action", "Sem comparação entre compras.", 0, 0, warnings);
 
-        var baseline = CompositionProjectionEvaluator.Project(candidates, reference);
+        var baseline = reference.Count == 0 ? null : CompositionProjectionEvaluator.Project(candidates, reference);
         var proposal = CompositionProjectionEvaluator.Project(candidates, proposed);
-        var gap = proposal.Impact.ClassDeviationAfter - baseline.Impact.ClassDeviationAfter;
-        var largest = proposal.Impact.LargestPositionWeightAfter - baseline.Impact.LargestPositionWeightAfter;
+        var gap = proposal.Impact.ClassDeviationAfter - (baseline?.Impact.ClassDeviationAfter ?? proposal.Impact.ClassDeviationBefore);
+        var largest = proposal.Impact.LargestPositionWeightAfter - (baseline?.Impact.LargestPositionWeightAfter ?? proposal.Impact.LargestPositionWeightBefore);
         ContributionQualityCheck Reject(string code, string reason) => new(false, code, reason, gap, largest, warnings);
-
-        // Shifting one point from the largest holding can move two absolute
-        // class gaps. Credit that trade only if the portfolio still rebalances.
-        var concentrationCredit = proposal.Impact.ClassDeviationGain > Noise ? 2 * Math.Max(0, -largest) : 0;
-        if (gap > MaterialGap + concentrationCredit)
-            return Reject("class-deviation", $"O desvio agregado supera a referência em {gap:0.##} p.p.");
-        if (largest > MaterialGap && proposal.Impact.LargestPositionWeightAfter >= 20m && gap >= -Noise)
-            return Reject("concentration", $"A maior posição supera a referência em {largest:0.##} p.p. sem corrigir o desvio.");
 
         if (rationale is not null)
         {
@@ -56,12 +48,25 @@ public static class ContributionQualityValidator
                 return Reject("contradictory-reason", "A justificativa afirma uma redução que contradiz a projeção da carteira.");
         }
 
+        // Independent AI proposals are checked against the current holdings, without a target purchase.
+        if (baseline is null)
+        {
+            if (gap > MaterialGap) warnings.Add($"O desvio agregado das metas aumenta em {gap:0.##} p.p.");
+            if (largest > MaterialGap && proposal.Impact.LargestPositionWeightAfter >= 20m)
+                warnings.Add($"A maior posição passa a representar {proposal.Impact.LargestPositionWeightAfter:0.##}% da carteira.");
+            return new(true, "accepted", "Impacto conferido em relação à carteira atual.", gap, largest, warnings);
+        }
+        if (gap > MaterialGap)
+            warnings.Add($"O desvio das classes supera o cenário de referência em {gap:0.##} p.p.");
+        if (largest > MaterialGap && proposal.Impact.LargestPositionWeightAfter >= 20m && gap >= -Noise)
+            return Reject("concentration", $"A maior posição supera a referência em {largest:0.##} p.p. sem corrigir o desvio.");
+
         decimal Share(IReadOnlyList<CandidateAllocation> items, Func<ContributionCandidate, bool> matches) => items
             .Where(a => matches(byKey[a.Key])).Sum(a => a.Amount) / items.Sum(a => a.Amount);
         static bool Caution(ContributionCandidate c) => ContributionOptimizer.RadarRisk(c) > 0;
         static bool Weak(ContributionCandidate c) => c.CandidateIntelligence?.History?.TrendSignal < 0 || c.Identity.AssetId is Guid id
             && ContributionOptimizer.CanUseIncome(c)
-            && CandidateFinancialEvaluator.Evaluate(id, c.AssetType, c.FinancialSnapshot).Quality
+            && CandidateFinancialEvaluator.Evaluate(id, c.AssetType, c.FinancialSnapshot, c.AnalysisAt).Quality
                 is { Category: "Weak", Freshness: FinancialEvidenceFreshness.Fresh };
         // All differences are in percentage points. Small gains can justify a
         // trade-off, but a loss alone must be material to veto the proposal.
@@ -69,7 +74,6 @@ public static class ContributionQualityValidator
         var ai = proposal.PortfolioAfter;
         (string Metric, decimal Difference)[] differences =
         [
-            ("O desvio agregado das classes", gap),
             ("O peso da maior posição", largest),
             ("A parcela do aporte em ativos com cautela", 100m * (Share(proposed, Caution) - Share(reference, Caution))),
             ("A parcela do aporte em ativos com fundamentos fracos ou em deterioração", 100m * (Share(proposed, Weak) - Share(reference, Weak))),
@@ -77,7 +81,7 @@ public static class ContributionQualityValidator
             ("A maior exposição geográfica", ExposureDifference(local.Geography, ai.Geography)),
             ("A maior exposição cambial", ExposureDifference(local.Currency, ai.Currency))
         ];
-        if (differences.All(d => d.Difference >= -Noise)
+        if (gap >= -Noise && differences.All(d => d.Difference >= -Noise)
             && proposed.Sum(x => x.Amount) <= reference.Sum(x => x.Amount))
         {
             var loss = differences.MaxBy(d => d.Difference);

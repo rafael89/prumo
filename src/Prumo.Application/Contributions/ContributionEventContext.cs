@@ -30,7 +30,7 @@ public static class ContributionEventContext
         var covered = AssessmentsForPrompt(intelligence, review).Select(x => x.InvestmentEventId).ToHashSet();
         return intelligence.RecentEvents
             .Select(evt => new { Event = evt, Date = evt.PublishedAt ?? evt.OccurredAt, IsDecisionEvent = decisionEvents.Contains(evt.EventId) })
-            .Where(x => x.IsDecisionEvent || (x.Date >= cutoff && x.Date <= asOf))
+            .Where(x => !(x.Date > asOf) && (x.IsDecisionEvent || x.Date >= cutoff))
             .Where(x => x.IsDecisionEvent || x.Event.Type == InvestmentEventType.Liquidation ||
                 (!covered.Contains(x.Event.EventId) && (!routine.Contains(x.Event.EventId) || EventPriority(x.Event.Type) > 0)
                     && (!review || EventPriority(x.Event.Type) > 0)))
