@@ -70,6 +70,21 @@ public sealed record ContributionCandidate(
     // Local BRL price for instruments traded in whole units. Null means amount-only guidance.
     public decimal? UnitPrice { get; init; }
 
+    public PositionCost? PositionCost { get; init; }
+    public DateOnly? MatchingCloseDate { get; init; }
+
+    public PriceComparison? ComparePrice(decimal? amount = null)
+    {
+        if (UnitPrice is not > 0 || !HasPosition || PositionCost is not { Quantity: > 0, AveragePrice: > 0 } cost)
+            return null;
+        var price = UnitPrice.Value;
+        var difference = decimal.Round((price - cost.AveragePrice) / cost.AveragePrice * 100m, 2, MidpointRounding.AwayFromZero);
+        decimal? projected = amount is > 0 && amount.Value % price == 0
+            ? (cost.Quantity * cost.AveragePrice + amount.Value) / (cost.Quantity + amount.Value / price)
+            : null;
+        return new(price, cost.AveragePrice, difference, projected, MatchingCloseDate);
+    }
+
     internal decimal MinimumAllocation(decimal contribution)
     {
         var stock = AssetType == AssetType.Stock || (AssetType == AssetType.Other && AssetClass == AssetClass.BrazilianStock);
@@ -203,6 +218,10 @@ public sealed record PersistedContributionAllocation(
         => new(AssetId, Ticker, AssetClass, Amount, Reason, Evidence, Identity);
 }
 
+public sealed record PositionCost(decimal Quantity, decimal AveragePrice);
+public sealed record PriceComparison(decimal UnitPrice, decimal AveragePrice, decimal DifferencePercent,
+    decimal? ProjectedAveragePrice, DateOnly? MatchingCloseDate);
+
 public sealed record PersistedContributionCandidate(
     CandidateIdentity Identity,
     string Ticker,
@@ -238,7 +257,7 @@ public sealed record PersistedContributionCandidate(
     CandidateIntelligence? CandidateIntelligence,
     string? ExternalName,
     string? ExternalSourceReference,
-    decimal? UnitPrice = null)
+    decimal? UnitPrice = null, PositionCost? PositionCost = null, DateOnly? MatchingCloseDate = null)
 {
     public static PersistedContributionCandidate From(ContributionCandidate candidate) => new(
         candidate.Identity, candidate.Ticker, candidate.AssetClass, candidate.CurrentValue, candidate.CurrentWeight,
@@ -249,7 +268,8 @@ public sealed record PersistedContributionCandidate(
         candidate.GeographicExposureCoverage, candidate.GeographicExposures, candidate.EconomicCurrencyExposureCoverage,
         candidate.CurrencyExposures, candidate.ListingCountryCode, candidate.TradingCurrency, candidate.FinancialSnapshot,
         candidate.IsEstablishingPosition, candidate.FundType, candidate.UnderlyingSectorExposure,
-        candidate.CandidateIntelligence, candidate.ExternalName, candidate.ExternalSourceReference, candidate.UnitPrice);
+        candidate.CandidateIntelligence, candidate.ExternalName, candidate.ExternalSourceReference, candidate.UnitPrice,
+        candidate.PositionCost, candidate.MatchingCloseDate);
 
     public ContributionCandidate ToRuntime()
         => new(Identity, Ticker, AssetClass, CurrentValue, CurrentWeight, CurrentClassWeight, TargetClassWeight, ClassBudget,
@@ -259,7 +279,8 @@ public sealed record PersistedContributionCandidate(
             GeographicExposures, EconomicCurrencyExposureCoverage, CurrencyExposures, ListingCountryCode, TradingCurrency,
             FinancialSnapshot)
         {
-            UnitPrice = UnitPrice, IsEstablishingPosition = IsEstablishingPosition, FundType = FundType,
+            UnitPrice = UnitPrice, PositionCost = PositionCost, MatchingCloseDate = MatchingCloseDate,
+            IsEstablishingPosition = IsEstablishingPosition, FundType = FundType,
             UnderlyingSectorExposure = UnderlyingSectorExposure, CandidateIntelligence = CandidateIntelligence,
             ExternalName = ExternalName, ExternalSourceReference = ExternalSourceReference
         };

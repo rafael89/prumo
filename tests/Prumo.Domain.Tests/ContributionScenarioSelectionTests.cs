@@ -390,6 +390,40 @@ public sealed class ContributionScenarioSelectionTests
         Assert.True(document.RootElement.GetProperty("portfolioState").GetProperty("exposure").GetProperty("geography").GetProperty("buckets").GetArrayLength() > 0);
     }
 
+    [Fact]
+    public void Local_price_comparison_survives_job_and_uses_proposed_units_in_review()
+    {
+        var candidate = Candidate("PETR4") with
+        {
+            UnitPrice = 41.83m, PositionCost = new(105, 45), MatchingCloseDate = new(2026, 9, 10), ClassBudget = 4400m
+        };
+        var json = JsonSerializer.Serialize(PersistedContributionCandidate.From(candidate));
+        var saved = JsonSerializer.Deserialize<PersistedContributionCandidate>(json)!.ToRuntime();
+        var comparison = saved.ComparePrice(4392.15m)!;
+        Assert.Equal(-7.04m, comparison.DifferencePercent);
+        Assert.Equal(43.415m, comparison.ProjectedAveragePrice);
+        Assert.Equal(candidate.MatchingCloseDate, comparison.MatchingCloseDate);
+        var proposal = ContributionIntelligencePrompt.BuildAllocationProposal(Guid.NewGuid(), 4400m, [saved], []);
+        Assert.Contains("\"differencePercent\":-7.04", proposal);
+        var projection = CompositionProjectionEvaluator.Project([saved], [new CandidateAllocation(saved.AssetId, 4392.15m)]);
+        var review = ContributionIntelligencePrompt.BuildAllocationReview(Guid.NewGuid(), 4400m, [saved], [], InvestorPolicy.Current, projection);
+        Assert.Contains("\"projectedAveragePrice\":43.415", review);
+        Assert.NotEqual(ContributionIntelligenceContextKeyCalculator.Calculate([], [candidate]),
+            ContributionIntelligenceContextKeyCalculator.Calculate([], [candidate with { PositionCost = new(105, 44) }]));
+    }
+
+    [Fact]
+    public void Price_comparison_requires_valid_holding_and_projects_only_whole_units()
+    {
+        var candidate = Candidate("AAA3") with { UnitPrice = 12, PositionCost = new(10, 10) };
+        Assert.Equal(20m, candidate.ComparePrice()!.DifferencePercent);
+        Assert.Null(candidate.ComparePrice(25)!.ProjectedAveragePrice);
+        Assert.Null((candidate with { HasPosition = false }).ComparePrice());
+        Assert.Null((candidate with { UnitPrice = null }).ComparePrice());
+        Assert.Null((candidate with { PositionCost = new(10, 0) }).ComparePrice());
+        Assert.Null((candidate with { PositionCost = null }).ComparePrice());
+    }
+
     private static ContributionCandidate Candidate(string ticker)
         => new(CandidateIdentity.Known(Guid.NewGuid()), ticker, AssetClass.BrazilianStock, 100m, 50m, 50m, 100m, 100m, false, Array.Empty<ContributionAssessmentContext>());
 

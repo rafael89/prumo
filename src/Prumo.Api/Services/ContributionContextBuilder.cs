@@ -133,7 +133,6 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             .SelectMany(x => x.InvestmentEvent!.AffectedAssets.Where(a => ids.Contains(a.Id)).Select(a => new GuidanceAssessment(
                 a.Id, x.CapitalDecisionImpact, x.Status, x.InvestmentEvent.Evidence.FirstOrDefault()?.Reference, x.AssessmentVersion,
                 x.AttentionPriority, x.ActionRequirement, x.Summary, x.WhyItMatters, x.SuggestedBehavior, ConfidenceValue(x.Confidence), x.Id))).ToList();
-        var intelligenceContextKey = ContributionIntelligenceContextKeyCalculator.Calculate(inputs);
         var classBudgets = ContributionGuidanceCalculator.ClassBudgets(amount, health, positions);
         var blockedAssetIds = inputs.Where(x => x.Impact == CapitalDecisionImpact.Block).Select(x => x.AssetId).ToHashSet();
         var contextualAssetIds = positions.Where(x => !blockedAssetIds.Contains(x.AssetId)
@@ -163,14 +162,22 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             .ToDictionary(x => x.AssetId, x => x.CurrentPrice!.Value);
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var catalogIds = catalogCandidates.Select(x => x.Id).ToArray();
-        if (catalogIds.Length > 0)
+        var holdings = portfolio.Positions.ToDictionary(x => x.AssetId);
+        var quoteIds = catalogIds.Concat(prices.Keys).Distinct().ToArray();
+        var closeDates = new Dictionary<Guid, DateOnly>();
+        if (quoteIds.Length > 0)
         {
             var latest = await db.AssetPrices.AsNoTracking()
-                .Where(x => catalogIds.Contains(x.AssetId) && x.Currency == "BRL" && x.PriceDate <= today)
+                .Where(x => quoteIds.Contains(x.AssetId) && x.Currency == "BRL" && x.PriceDate <= today && x.FetchedAt <= now)
                 .GroupBy(x => x.AssetId)
                 .Select(g => g.OrderByDescending(x => x.PriceDate).ThenByDescending(x => x.FetchedAt).ThenBy(x => x.Id).First())
                 .ToListAsync(ct);
-            foreach (var price in latest) prices[price.AssetId] = price.Close;
+            foreach (var price in latest)
+            {
+                if (!holdings.ContainsKey(price.AssetId)) prices[price.AssetId] = price.Close;
+                if (prices.GetValueOrDefault(price.AssetId) == price.Close)
+                    closeDates[price.AssetId] = price.PriceDate;
+            }
         }
         var candidates = positions.Select(position =>
         {
@@ -198,6 +205,9 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                 UnitPrice = position.AssetType is AssetType.Stock or AssetType.Fii or AssetType.Etf
                     && (position.TradingCurrency is null or "BRL") && decimal.Round(prices.GetValueOrDefault(position.AssetId), 2) is > 0 and var price
                     ? price : null,
+                PositionCost = holdings.TryGetValue(position.AssetId, out var holding) && holding.Quantity > 0 && holding.AveragePrice > 0
+                    ? new(holding.Quantity, holding.AveragePrice) : null,
+                MatchingCloseDate = closeDates.TryGetValue(position.AssetId, out var date) ? date : null,
                 FundType = position.FundType,
                 UnderlyingSectorExposure = position.UnderlyingSectorExposure,
                 IsEstablishingPosition = position.IsEstablishingPosition
@@ -214,6 +224,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
         candidates = await ContributionHistoryQueries.EnrichAsync(db, candidates, assetsById, now, ct);
         var planning = await ContributionPlanningQueries.BuildAsync(db, portfolioId, canonicalTransactions, candidates, health, now, ct);
         var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates, planning);
+        var intelligenceContextKey = ContributionIntelligenceContextKeyCalculator.Calculate(inputs, candidates);
         return new(intelligenceContextKey, baseline, positions, candidates, planning);
     }
 

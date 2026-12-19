@@ -9,8 +9,14 @@ public static class ContributionIntelligencePrompt
     // Kept for the legacy evaluation/selection contract. R5 has its own prompt
     // version so historical R4 traces remain comparable.
     public const string Version = "r4-contribution-v13";
-    public const string AllocationVersion = "r5-constrained-allocation-v12-minimum-allocation";
-    public const string AllocationReviewVersion = "r5-composition-review-v9-minimum-allocation";
+    public const string AllocationVersion = "r5-constrained-allocation-v13-price-comparison";
+    public const string AllocationReviewVersion = "r5-composition-review-v10-price-comparison";
+
+    private const string PriceInstructions = """
+        Compare as oportunidades elegíveis com base em fundamentos, múltiplos históricos e de pares disponíveis, riscos do Radar e efeito na carteira. Explique na justificativa por que a alternativa elegível mais competitiva ficou de fora, se houver, citando seu ticker e o fator decisivo.
+        Em priceComparison, differencePercent mede quanto o preço local está acima (+) ou abaixo (-) do custo médio pessoal. projectedAveragePrice só vale para a proposta simulada. Use o custo apenas para contextualizar o efeito da compra, nunca como valor justo, sinal de desconto ou motivo isolado para comprar. Não repita valores pessoais na justificativa.
+        matchingCloseDate é a data do último fechamento local coincidente, sem garantia de cotação em tempo real. Se ausente ou desatualizada frente a analysisDate, não use o preço para priorizar o ativo. Indique limitações e não afirme que é a melhor compra do mercado.
+        """;
 
     public static string BuildAllocationProposal(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy? investorPolicy = null, string? rejectionReason = null)
     {
@@ -42,7 +48,8 @@ public static class ContributionIntelligencePrompt
             candidate.CurrentWeight,
             candidate.CurrentClassWeight,
             candidate.TargetClassWeight,
-            candidate.ClassBudget, candidate.UnitPrice, minimumAllocation = candidate.MinimumAllocation(contributionAmount),
+            candidate.ClassBudget, candidate.UnitPrice, candidate.MatchingCloseDate, priceComparison = candidate.ComparePrice(),
+            minimumAllocation = candidate.MinimumAllocation(contributionAmount),
             candidate.HasPosition,
             candidate.IsEstablishingPosition,
             candidate.Sector,
@@ -100,6 +107,7 @@ public static class ContributionIntelligencePrompt
         var context = JsonSerializer.Serialize(new
         {
             portfolioId,
+            analysisDate = DateOnly.FromDateTime(asOf.UtcDateTime),
             contributionAmount,
             rebalanceMode = deterministicReferences.FirstOrDefault()?.PrimaryNeed is null ? "Maintenance" : "Required",
             allocationConstraints = new
@@ -169,7 +177,7 @@ public static class ContributionIntelligencePrompt
 
             Contexto JSON:
             """;
-        return $"{instructions}\n{context}";
+        return $"{PriceInstructions}\n{instructions}\n{context}";
     }
 
     public static string BuildAllocationReview(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy investorPolicy, CompositionProjection projection)
@@ -179,6 +187,7 @@ public static class ContributionIntelligencePrompt
         var context = JsonSerializer.Serialize(new
         {
             portfolioId,
+            analysisDate = DateOnly.FromDateTime(asOf.UtcDateTime),
             contributionAmount,
             investorPolicy,
             proposedAllocation = projection.ProposedAllocation,
@@ -196,7 +205,9 @@ public static class ContributionIntelligencePrompt
                 candidate.CurrentWeight,
                 candidate.CurrentClassWeight,
                 candidate.TargetClassWeight,
-                candidate.ClassBudget, candidate.UnitPrice, minimumAllocation = candidate.MinimumAllocation(contributionAmount),
+                candidate.ClassBudget, candidate.UnitPrice, candidate.MatchingCloseDate,
+                priceComparison = candidate.ComparePrice(projection.ProposedAllocation.FirstOrDefault(x => x.CandidateKey == candidate.CandidateKey.Value)?.Amount),
+                minimumAllocation = candidate.MinimumAllocation(contributionAmount),
                 candidate.HasPosition,
                 candidate.IsEstablishingPosition,
                 candidate.Sector,
@@ -243,7 +254,7 @@ public static class ContributionIntelligencePrompt
 
             Contexto JSON:
             """;
-        return $"{instructions}\n{context}";
+        return $"{PriceInstructions}\n{instructions}\n{context}";
     }
 
     public static string BuildScenarioSelection(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionScenarioOption> scenarios, IReadOnlyList<ContributionCandidate> candidates, InvestorPolicy? investorPolicy = null)

@@ -6,7 +6,7 @@ namespace Prumo.Application.Contributions;
 
 public static class ContributionIntelligenceContextKeyCalculator
 {
-    public static string Calculate(IEnumerable<GuidanceAssessment> assessments)
+    public static string Calculate(IEnumerable<GuidanceAssessment> assessments, IEnumerable<ContributionCandidate>? candidates = null)
     {
         var canonical = assessments
             .OrderBy(x => x.AssetId)
@@ -29,7 +29,9 @@ public static class ContributionIntelligenceContextKeyCalculator
                 x.SuggestedBehavior,
                 x.Confidence
             });
-        var json = JsonSerializer.Serialize(canonical);
+        var prices = candidates?.OrderBy(x => x.CandidateKey.Value, StringComparer.Ordinal)
+            .Select(x => new { x.CandidateKey.Value, x.UnitPrice, x.PositionCost, x.MatchingCloseDate });
+        var json = JsonSerializer.Serialize(new { canonical, prices });
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
     }
 }

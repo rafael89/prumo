@@ -131,6 +131,14 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
         var positions = await db.PortfolioPositions.AsNoTracking().Include(x => x.Asset)
             .Where(x => x.PortfolioId == portfolioId).ToDictionaryAsync(x => x.AssetId, ct);
         var assets = await db.Assets.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
+        var jobCandidates = await db.ContributionGuidanceJobs.AsNoTracking()
+            .Where(x => x.ContributionGuidanceId == item.Id)
+            .OrderByDescending(x => x.CreatedAt)
+            .Select(x => x.CandidatesJson)
+            .FirstOrDefaultAsync(ct);
+        var workItem = string.IsNullOrWhiteSpace(jobCandidates) ? null : DeserializeWorkItemForRead(jobCandidates);
+        var candidatesByAsset = workItem?.Candidates.Where(c => c.Identity.AssetId.HasValue)
+            .ToLookup(c => c.Identity.AssetId!.Value);
         var allocations = item.Allocations.Select(x => new
         {
             x.AssetId,
@@ -141,6 +149,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             ticker = x.Ticker ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.Ticker ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.Ticker : null) ?? string.Empty,
             assetClass = (int)(x.AssetClass ?? (x.AssetId.HasValue ? assets.GetValueOrDefault(x.AssetId.Value)?.AssetClass ?? positions.GetValueOrDefault(x.AssetId.Value)?.Asset?.AssetClass : null) ?? AssetClass.Other),
             x.Amount,
+            priceComparison = x.AssetId is Guid id ? candidatesByAsset?[id].FirstOrDefault()?.ComparePrice(x.Amount) : null,
             reason = ContributionText.NormalizeAssetClassNames(x.Reason),
             evidence = DeserializeEvidence(x.EvidenceJson)
         }).ToArray();
@@ -151,16 +160,9 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             reason = ContributionText.NormalizeAssetClassNames(x.Reason)
         }).ToArray();
         var selectedAssetIds = allocations.Where(x => x.AssetId is not null).Select(x => x.AssetId!.Value).ToHashSet();
-        var jobCandidates = await db.ContributionGuidanceJobs.AsNoTracking()
-            .Where(x => x.ContributionGuidanceId == item.Id)
-            .OrderByDescending(x => x.CreatedAt)
-            .Select(x => x.CandidatesJson)
-            .FirstOrDefaultAsync(ct);
         var avoidedCandidates = Array.Empty<object>();
-        ContributionGuidanceWorkItem? workItem = null;
-        if (!string.IsNullOrWhiteSpace(jobCandidates))
+        if (workItem is not null)
         {
-            workItem = DeserializeWorkItemForRead(jobCandidates);
             var classesWithoutBudget = workItem?.Candidates?.GroupBy(x => x.AssetClass)
                 .Where(group => group.All(candidate => candidate.ClassBudget <= 0))
                 .Select(group => group.Key).ToHashSet();
@@ -174,6 +176,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                     x.AssetId,
                     x.Ticker,
                     assetClass = (int)x.AssetClass,
+                    priceComparison = candidatesByAsset?[x.AssetId].FirstOrDefault()?.ComparePrice(),
                     reason = x.ReasonType == ContributionAvoidanceReasonType.LowerPriority && classesWithoutBudget?.Contains(x.AssetClass) == true
                         ? ContributionText.ClassWithoutBudgetReason
                         : ContributionText.NormalizeAssetClassNames(x.Reason)

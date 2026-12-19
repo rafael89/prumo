@@ -76,7 +76,10 @@ public sealed class ContributionGuidanceControllerTests
         var guidances = await db.ContributionGuidances.OrderBy(x => x.GeneratedAt).ToListAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(2, guidances.Count);
         Assert.Equal(staleGuidance.Id, guidances[0].Id);
-        Assert.Equal(ContributionIntelligenceContextKeyCalculator.Calculate(Array.Empty<GuidanceAssessment>()), guidances[1].IntelligenceContextKey);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(x => x.ContributionGuidanceId == guidances[1].Id, TestContext.Current.CancellationToken);
+        var saved = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson)!.ToRuntime();
+        Assert.Equal(33.33m, Assert.Single(saved.Candidates).ComparePrice()!.DifferencePercent);
+        Assert.Equal(ContributionIntelligenceContextKeyCalculator.Calculate([], saved.Candidates), guidances[1].IntelligenceContextKey);
     }
 
     [Fact]
@@ -424,6 +427,39 @@ public sealed class ContributionGuidanceControllerTests
         var json = JsonSerializer.SerializeToElement(response.Value, JsonSerializerOptions.Web);
         Assert.Equal(6, json.GetProperty("planning").GetProperty("outlook").GetProperty("months").GetArrayLength());
         Assert.Equal(2, json.GetProperty("financialHistory")[0].GetProperty("history").GetProperty("trends").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(42, false)]
+    public async Task CompletedComparisonUsesSavedPositionAndOnlyMatchingLatestClose(int close, bool matches)
+    {
+        await using var db = CreateDbContext();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, _) = await SeedPortfolioAsync(db);
+        var position = Assert.Single(portfolio.Positions);
+        var now = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var date = DateOnly.FromDateTime(now.UtcDateTime);
+        db.Add(new AssetPrice(position.AssetId, date.AddDays(-1), 40, "BRL", "test", now));
+        db.Add(new AssetPrice(position.AssetId, date, close, "BRL", "test", now));
+        await db.SaveChangesAsync(ct);
+
+        var controller = CreateController(db);
+        await controller.Generate(portfolio.Id, new ContributionRequest(400m), ct);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(ct);
+        job.Start();
+        job.Complete();
+        db.Add(new PersistedContributionGuidanceAllocation(job.ContributionGuidanceId, position.AssetId, 400m, "PETR4", 1, "[]"));
+        position.Update(20, 35, 50);
+        await db.SaveChangesAsync(ct);
+
+        var response = Assert.IsType<OkObjectResult>((await controller.GetLatest(portfolio.Id, ct)).Result);
+        var json = JsonSerializer.SerializeToElement(response.Value, JsonSerializerOptions.Web);
+        var comparison = json.GetProperty("allocations")[0].GetProperty("priceComparison");
+        Assert.Equal(30m, comparison.GetProperty("averagePrice").GetDecimal());
+        Assert.Equal(40m, comparison.GetProperty("unitPrice").GetDecimal());
+        Assert.Equal(35m, comparison.GetProperty("projectedAveragePrice").GetDecimal());
+        Assert.Equal(matches ? date.ToString("yyyy-MM-dd") : null, comparison.GetProperty("matchingCloseDate").GetString());
     }
 
     private static async Task<(Portfolio Portfolio, IReadOnlyList<TargetAllocation> Targets)> SeedPortfolioAsync(PrumoDbContext db)

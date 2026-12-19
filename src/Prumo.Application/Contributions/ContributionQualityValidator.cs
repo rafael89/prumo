@@ -8,7 +8,7 @@ public sealed record ContributionQualityCheck(bool Accepted, string Code, string
 /// <summary>Compare feasible compositions using local data only. Deltas are percentage points.</summary>
 public static class ContributionQualityValidator
 {
-    public const string Version = "local-composition-v5";
+    public const string Version = "local-composition-v6";
     private const decimal MaterialGap = 2m;
     private const decimal Noise = .01m;
 
