@@ -184,4 +184,76 @@ public sealed class ContributionFinancialContextTests
         Assert.Equal("A vacância de TEST11 caiu. Há risco de crédito.",
             ContributionFinancialContext.QualitativeComparison("A vacância de TEST11 caiu. Está barato. Há risco de crédito."));
     }
+
+    [Theory]
+    [InlineData("Sem cotação datada nem múltiplos confirmados, a confirmação atende apenas ao ajuste patrimonial e não comprova preço atrativo ou renda sustentável.")]
+    [InlineData("Nenhum candidato possui preço de fechamento datado nem múltiplos comparados a histórico ou pares, impedindo afirmar desconto ou vantagem financeira de compra.")]
+    [InlineData("Não é possível afirmar que TEST11 está caro.")]
+    [InlineData("A atratividade do preço permanece incerta.")]
+    [InlineData("O desconto não foi comprovado.")]
+    [InlineData("Não há vantagem de preço demonstrada, pois nenhum elegível possui data de fechamento confirmada nem múltiplo com data válida.")]
+    [InlineData("Há pagamentos regulares, mas sem demonstrar vantagem de preço sobre TEST11.")]
+    [InlineData("A escolha reflete preferência qualitativa e não uma vantagem de preço demonstrada.")]
+    [InlineData("Não há desconto comprovado.")]
+    [InlineData("Nenhum elegível possui múltiplo de entrada com data recente confirmada ou cobertura recorrente de proventos integralmente demonstrada, impedindo afirmar desconto de preço ou sustentabilidade da renda.")]
+    [InlineData("Mantemos TEST3 por preferência qualitativa, sem vantagem de preço demonstrada.")]
+    [InlineData("Há incerteza sobre a sustentabilidade da renda.")]
+    [InlineData("O histórico parcial não garante renda futura.")]
+    [InlineData("Há onze pagamentos documentados, sem evidência de sustentabilidade.")]
+    [InlineData("A dívida total não foi informada. Isso não comprova endividamento excessivo.")]
+    [InlineData("O lucro recorrente cresceu, mas faltam dados para avaliar a atratividade do preço.")]
+    public void Qualitative_comparison_preserves_limits_on_both_positive_and_negative_claims(string reason)
+        => Assert.Equal(reason, ContributionFinancialContext.QualitativeComparison(reason));
+
+    [Theory]
+    [InlineData("TEST11 está barato.")]
+    [InlineData("TEST11 está sobreavaliado.")]
+    [InlineData("O preço não é atrativo.")]
+    [InlineData("Há desconto.")]
+    [InlineData("Não há desconto.")]
+    [InlineData("A renda é sustentável.")]
+    [InlineData("A renda é insustentável.")]
+    [InlineData("O retorno é garantido.")]
+    [InlineData("Mesmo sem cotação, TEST11 está caro.")]
+    [InlineData("Não é possível afirmar desconto, mas TEST11 está barato.")]
+    [InlineData("TEST11 garante renda e não há evidência de desconto.")]
+    public void Caveats_do_not_authorize_unverified_claims(string claim)
+    {
+        const string comparison = "TEST11 registrou pagamentos em onze meses.";
+        Assert.Equal(comparison, ContributionFinancialContext.QualitativeComparison($"{comparison} {claim}"));
+    }
+
+    [Fact]
+    public void Both_passes_compare_opportunities_before_weights_and_keep_both_classes_without_valuation()
+    {
+        var stock = Stock(Row("NetIncome", 500)) with { UnitPrice = 10, PositionCost = new(10, 12) };
+        var fund = Stock(Row("RecurringIncome", 100)) with
+        {
+            AssetClass = AssetClass.Fii, AssetType = AssetType.Fii, Ticker = "TEST11",
+            CurrentClassWeight = 80, TargetClassWeight = 70, UnitPrice = 25
+        };
+        ContributionCandidate[] candidates = [stock, fund];
+        var id = Guid.NewGuid();
+        var proposal = ContributionIntelligencePrompt.BuildAllocationProposal(id, 100, candidates, []);
+        var review = ContributionIntelligencePrompt.BuildAllocationReview(id, 100, candidates, [], InvestorPolicy.Current,
+            CompositionProjectionEvaluator.Project(candidates, [new(stock.Identity, 100)]));
+        foreach (var prompt in new[] { proposal, review })
+        {
+            Assert.Contains("Primeiro compare todos os elegíveis entre classes", prompt);
+            Assert.Contains("Só depois avalie o aporte", prompt);
+            Assert.Contains("preferência qualitativa", prompt);
+            Assert.Contains("Falta de dados não prova equivalência econômica", prompt);
+            Assert.Contains("exclusivamente patrimonial", prompt);
+            Assert.DoesNotContain("Entre equivalentes prefira reduzir o desvio", prompt);
+            using var doc = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{", StringComparison.Ordinal) + 1)..]);
+            var eligible = doc.RootElement.GetProperty("eligibleCandidates");
+            Assert.Equal(2, eligible.GetArrayLength());
+            Assert.Equal("NetIncome", eligible[0].GetProperty("financialContext").GetProperty("metrics")[0][0].GetString());
+            Assert.Equal("RecurringIncome", eligible[1].GetProperty("financialContext").GetProperty("metrics")[0][0].GetString());
+            Assert.Equal(10, eligible[0].GetProperty("unitPrice").GetDecimal());
+            Assert.False(eligible[0].GetProperty("priceComparison").TryGetProperty("unitPrice", out _));
+        }
+        Assert.Contains("principal fragilidade", review);
+        Assert.Contains("substituição integral por outra classe", review);
+    }
 }

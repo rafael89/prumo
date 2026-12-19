@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Prumo.Domain.Enums;
 
 namespace Prumo.Application.Contributions;
@@ -116,17 +117,45 @@ public static class ContributionFinancialContext
         return result;
     }
 
+    // Only exempt the specific claim qualified by uncertainty. A caveat elsewhere
+    // in the same sentence must not authorize a separate price or income claim.
+    private const string Claim =
+        @"(?:barat[oa]s?|car[oa]s?|(?:sub|sobre|super)avaliad\w*|descontos?|pechincha|preço justo|potencial de alta|" +
+        @"garantid\w*|garante|valorização certa|atrativ\w*|atraentes?|oportunidade de compra|" +
+        @"vantagem (?:financeira de compra|de preço)|(?:in)?sustentáve(?:l|is)|sustentabilidade)";
+    private const string Uncertain =
+        @"(?:não (?:comprova|demonstra|confirma|prova|garante|permite|é possível|foi possível|se pode|podemos|há como)|" +
+        @"impede|impedindo|incerteza sobre|insuficientes? para|faltam dados para|" +
+        @"(?:sem|não há) (?:dados|base|evidências?|comprovação|confirmação|garantia)(?: suficientes?)? (?:de|para))";
+    private const string Assessment = @"(?:afirmar|demonstrar|comprovar|avaliar|confirmar|concluir|inferir|determinar|atestar|garantir|sustentar)";
+    private const string Subject =
+        @"(?: que| se)?(?: (?:a|o|um|uma))?(?: (?:preço|renda|retorno|ação|fundo|ativo|papel|compra|cotação|[a-z]{4}\d{1,2}))?" +
+        @"(?: (?:é|está|seja|esteja|ser|estar|há))?";
+    private const string QualifiedClaim = Subject + " " + Claim + @"\b(?: (?:de preço|do preço|da renda|dos dividendos))?";
+    private const string Verified = @"(?:comprovad[ao]|confirmad[ao]|demonstrad[ao])";
+
+    private static bool HasUnsupportedClaim(string sentence)
+    {
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        if (!Regex.IsMatch(sentence, $@"\b{Claim}\b", options)) return false;
+        var remaining = Regex.Replace(sentence,
+            $@"\b(?:{Uncertain}(?: {Assessment})?|sem {Assessment}){QualifiedClaim}(?:(?: ou| nem){QualifiedClaim})*", "", options);
+        // "Não há desconto comprovado" describes missing proof. "Não há desconto" asserts a price judgment.
+        remaining = Regex.Replace(remaining,
+            $@"\b(?:não há|não|sem)(?: uma?)? {Claim} {Verified}\b", "", options);
+        remaining = Regex.Replace(remaining, @"\bnão garante\b", "", options);
+        remaining = Regex.Replace(remaining,
+            $@"\b{Claim}\b(?: (?:do preço|da renda|dos dividendos))? (?:não (?:foi |está |é |pôde ser )?{Verified}|(?:permanece|é|segue) incert[ao])\b", "", options);
+        return Regex.IsMatch(remaining, $@"\b{Claim}\b", options);
+    }
+
     public static string QualitativeComparison(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
-        // Keep operational comparisons separate from unsupported pricing or return claims.
-        return string.Join(" ", System.Text.RegularExpressions.Regex.Split(text.Trim(), @"(?<=[.!?])\s+")
-            .Select(sentence => System.Text.RegularExpressions.Regex.Replace(sentence,
+        return string.Join(" ", Regex.Split(text.Trim(), @"(?<=[.!?])\s+")
+            .Select(sentence => Regex.Replace(sentence,
                 @"(?i)\bsem resultado recorrente\b(?! (?:informado|confirmado|documentado))", "sem resultado recorrente documentado"))
-            .Where(sentence => !System.Text.RegularExpressions.Regex.IsMatch(sentence,
-                @"(?i)\b(barat[oa]s?|car[oa]s?|subavaliad\w*|desconto|pechincha|preço justo|potencial de alta|garantid\w*|garante|valorização certa|atrativ\w*|oportunidade de compra)\b")
-                || System.Text.RegularExpressions.Regex.IsMatch(sentence,
-                    @"(?i)\b(impede comprovar|não é possível (?:concluir|afirmar)|sem evidência de) (?:atratividade ou )?desconto\b")));
+            .Where(sentence => !HasUnsupportedClaim(sentence)));
     }
 
     // A confidence label alone cannot establish a financial opportunity.
@@ -139,8 +168,8 @@ public static class ContributionFinancialContext
         var selected = candidates.Where(c => allocations.Any(a => a.Key == c.CandidateKey)).ToArray();
         if (selected.Length != allocations.Count) return "Allocation";
         var text = string.Join(" ", review.Considerations.Prepend(review.Reason));
-        bool Mentioned(ContributionCandidate c) => System.Text.RegularExpressions.Regex.IsMatch(text,
-            $@"\b{System.Text.RegularExpressions.Regex.Escape(c.Ticker)}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        bool Mentioned(ContributionCandidate c) => Regex.IsMatch(text,
+            $@"\b{Regex.Escape(c.Ticker)}\b", RegexOptions.IgnoreCase);
         var alternatives = candidates.Where(c => c.EligibleForContribution && !selected.Contains(c)).ToArray();
         var otherClasses = alternatives.Where(c => selected.All(s => s.AssetClass != c.AssetClass)).ToArray();
         var comparable = otherClasses.Length > 0 ? otherClasses : alternatives;
