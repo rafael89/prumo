@@ -152,7 +152,8 @@ public static class ContributionIntelligencePrompt
             rejectionReason
         }, AllocationJson);
         const string instructions = """
-            Formule primeiro em reason a tese de investimento. Abra com a conclusão financeira, mostre o que a sustenta e o que mais a enfraquece, e explique por que as alternativas perdem ou complementam a escolha. Identifique por ticker os ativos discutidos. Só então defina decisionType e allocations. Compare concentrar com dividir, considerando a contribuição de cada escolha à estratégia. projectedPortfolioExposure mostra [chave, percentual final] por exposição alterada na simulação individual.
+            Formule primeiro em reason a tese de investimento. Abra com a conclusão financeira, mostre o que a sustenta e o que mais a enfraquece, e explique por que as alternativas perdem ou complementam a escolha. Identifique por ticker os ativos discutidos.
+            Avalie a composição final, não apenas um ranking de candidatos. Compare o melhor candidato individual com combinações complementares elegíveis à luz da tese. Só então defina decisionType e allocations. projectedPortfolioExposure mostra [chave, percentual final] por exposição alterada na simulação individual.
             Em decisionType, escolha Allocate ou NoAction. Em primaryFactors, use apenas os fatores decisivos dentre concentration, diversification, class_gap, recent_contribution, assessment, exposure, fundamentals, income, valuation, risk e evidence. confidence (low, medium ou high) refere-se à alocação, nunca ao retorno. Reduza-a se houver lacunas ou conflitos decisivos. Se houver rejectionReason, corrija a violação indicada.
 
             Contexto JSON:
