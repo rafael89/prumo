@@ -28,17 +28,10 @@ export function translateContributionContext(text: string): string {
       .replace(/\bum target\b/gi, 'uma meta')).trim()
 }
 
-export function contributionContext(reasons: readonly string[]) {
-  const paragraphs = [...new Set(reasons.map(translateContributionContext).filter(Boolean))]
-  const first = paragraphs[0] ?? ''
-  const sentences = first.split(/(?<=[.!?])\s+(?=[A-ZÀ-Ú])/u)
-  const excerpt = sentences.slice(0, 2).join(' ').trim()
-  const summary = excerpt.length > 300
-    ? `${excerpt.slice(0, 300).replace(/\s+\S*$/, '').trimEnd()}…`
-    : excerpt
-  const prefix = summary === excerpt ? summary : summary.slice(0, -1)
-  const details = [...new Set(paragraphs.map(text =>
-    text.startsWith(prefix) ? text.slice(prefix.length).trim() : text
-  ).filter(Boolean))]
-  return { summary, paragraphs: details, hasDetails: details.length > 0 }
+export function contributionContext(reasons: readonly string[], considerations: readonly string[] = []) {
+  // Keep the author's paragraphs and financial figures intact, including legacy explanations.
+  const paragraphs = [...new Set(reasons.map(text => text.trim()).filter(Boolean))]
+  const review = [...new Set(considerations.map(text => text.trim()).filter(text =>
+    text && !paragraphs.some(paragraph => paragraph.includes(text))))]
+  return { paragraphs, review }
 }

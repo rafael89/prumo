@@ -22,13 +22,13 @@ function partialMessage(guidance: Guidance, privacyHidden: boolean) {
   const balance = guidance.unallocatedAmount
   if (guidance.allocations.length !== 1 || guidance.classAllocations?.length || !asset?.ticker ||
       !asset.unitPrice || !balance || balance <= 0 || balance >= asset.unitPrice) {
-    return 'A IA propôs uma distribuição parcial. O saldo ficou disponível para um próximo aporte.'
+    return 'A proposta prevê uma distribuição parcial. O saldo ficou disponível para um próximo aporte.'
   }
   const percent = (guidance.allocatedAmount / guidance.requestedAmount).toLocaleString('pt-BR', {
     style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2,
   })
   const remaining = privacyHidden ? 'O saldo' : 'O saldo de ' + balance.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
-  return `A IA alocou ${percent} do aporte. ${remaining} é insuficiente para comprar mais uma unidade de ${asset.ticker} pelo preço da simulação.`
+  return `A proposta utiliza ${percent} do aporte. ${remaining} é insuficiente para comprar mais uma unidade de ${asset.ticker} pelo preço da simulação.`
 }
 
 export function describeContributionAnalysis(guidance: Guidance | null, privacyHidden = false) {
@@ -49,7 +49,7 @@ export function describeContributionAnalysis(guidance: Guidance | null, privacyH
     contextMessage = 'Havia apenas um cenário seguro pré-validado; ele foi aplicado diretamente pelo motor de regras.'
   } else if (isAiAssisted && guidance) {
     contextMessage = guidance.allocations.length === 0 && !guidance.classAllocations?.length
-      ? 'A análise não estabeleceu uma preferência entre os ativos. O valor permanece disponível.'
+      ? 'O valor permanece disponível para um próximo aporte.'
       : guidance.allocatedAmount > 0 && guidance.allocatedAmount < guidance.requestedAmount
         ? partialMessage(guidance, privacyHidden)
         : 'A IA construiu esta distribuição dentro do universo elegível e dos limites validados pelo Prumo.'

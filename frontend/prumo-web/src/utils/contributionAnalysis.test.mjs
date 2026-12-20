@@ -12,6 +12,12 @@ test('a small residual is explained using the simulated price and respects priva
   assert.doesNotMatch(describeContributionAnalysis(simulation, true).contextMessage, /24,19|R\$/)
 })
 
+test('waiting is a valid decision without an inferred lack of preference or a technical error', () => {
+  const result = describeContributionAnalysis({ ...guidance, allocations: [], allocatedAmount: 0, unallocatedAmount: 100 })
+  assert.equal(result.isFallback, false)
+  assert.equal(result.contextMessage, 'O valor permanece disponível para um próximo aporte.')
+})
+
 test('partial allocations do not assume a rounding residual without sufficient evidence', () => {
   for (const overrides of [{ allocations: [{ ticker: 'PETR4' }] }, { unallocatedAmount: 41.83 },
     { classAllocations: [{}] }, { allocations: [...simulation.allocations, { ticker: 'ITSA4' }] }]) {
