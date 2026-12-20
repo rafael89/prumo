@@ -102,12 +102,6 @@ export function RadarSection({ portfolioId }: { portfolioId: string | null }) {
   })
   const rawItems = radar.data ? [...radar.data.attentionNow, ...radar.data.recentUpdates] : []
   const items = rawItems.filter(item => filter === 'attention' ? item.requiresAttention : filter === 'resolved' ? item.status === 3 || item.status === 'Closed' : item.requiresAttention || item.status === 3 || item.status === 'Closed').map(item => ({ ...item, documentId: item.evidence[0]?.documentId ?? '', documentAnalysisId: item.assessmentId, assetTicker: item.affectedAssets[0] ?? 'Carteira', publishedAt: item.documentPublishedAt ?? item.occurredAt, priority: normalizeRadarPriority(item.attentionPriority), score: 0, reasons: [], status: item.status === 3 || item.status === 'Closed' ? 'Resolved' : 'Active', requiresAction: item.actionRequirement >= 2, summary: item.eventSummary, portfolioImpact: item.whyItMatters, actionLabel: ['Nenhuma ação', 'Acompanhar', 'Revisar', 'Agir'][item.actionRequirement] ?? 'Nenhuma ação', capitalLabel: ['Favorável a aumentar exposição', 'Sem impacto relevante', 'Cautela ao aumentar exposição', 'Evitar aumentar exposição agora'][item.capitalDecisionImpact] ?? 'Sem impacto relevante' }))
-  items.sort((left, right) => {
-    const rightDate = right.publishedAt ? Date.parse(right.publishedAt) : Number.NEGATIVE_INFINITY
-    const leftDate = left.publishedAt ? Date.parse(left.publishedAt) : Number.NEGATIVE_INFINITY
-    if (rightDate !== leftDate) return rightDate - leftDate
-    return right.assessmentId.localeCompare(left.assessmentId)
-  })
   const [selectedItem, setSelectedItem] = useState<(typeof items)[number] | null>(null)
   const selectedModalItem: DashboardAssessment | null = selectedItem && selectedItem.evidence[0]?.documentId ? { assessmentId: selectedItem.assessmentId, documentId: selectedItem.evidence[0].documentId, asset: selectedItem.affectedAssets[0] ?? 'Carteira', eventSummary: selectedItem.eventSummary, whyItMatters: selectedItem.whyItMatters, suggestedBehavior: selectedItem.suggestedBehavior, occurredAt: selectedItem.occurredAt, attentionPriority: typeof selectedItem.attentionPriority === 'number' ? selectedItem.attentionPriority : radarPriorityValues.indexOf(selectedItem.attentionPriority), actionRequirement: selectedItem.actionRequirement, capitalDecisionImpact: selectedItem.capitalDecisionImpact, status: selectedItem.status === 'Resolved' ? 'Closed' : 'Active', documentImportance: selectedItem.documentImportance, events: selectedItem.events } : null
   const selectedItemId = selectedItem?.assessmentId
@@ -133,7 +127,18 @@ export function RadarSection({ portfolioId }: { portfolioId: string | null }) {
     {radar.isError && <p className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800">Não foi possível carregar o Radar.</p>}
     {!radar.isLoading && !radar.isError && items.length === 0 && <p className="min-h-96 rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-sm text-slate-600">{filter === 'all' && priorityFilter === 'all' && !assetFilter ? <>Seu Radar está tranquilo.<br /><span className="text-slate-500">Eventos da sua carteira que requerem atenção aparecerão aqui.</span></> : <>Nenhum item corresponde aos filtros selecionados.<br /><span className="text-slate-500">Remova ou altere um filtro para ver outros eventos.</span></>}</p>}
     <div className="grid items-stretch gap-4 lg:grid-cols-2">{items.map((item) => <article key={item.documentAnalysisId} role={item.documentId ? 'button' : undefined} tabIndex={item.documentId ? 0 : undefined} onClick={() => item.documentId && setSelectedItem(item)} onKeyDown={(event) => { if (event.target === event.currentTarget && item.documentId && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedItem(item) } }} className={`level-card flex h-[400px] min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-300 bg-white p-6 text-slate-800 shadow-sm ${radarPriorityTone[item.priority]} ${item.documentId ? 'cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md' : ''}`}>
-      <div className="flex min-w-0 shrink-0 items-start justify-between gap-3"><div className="min-w-0 flex-1"><p className="truncate text-2xl font-semibold">{item.assetTicker || item.affectedAssets.join(', ') || 'Carteira'}</p></div><div className="min-w-0 max-w-[58%] shrink text-right text-xs leading-5 sm:max-w-none sm:shrink-0 sm:text-sm sm:leading-normal"><p>Data do documento: {formatDate(item.publishedAt)}</p>{item.tradingAlertThrough && <p className="mt-1 font-semibold">Alerta até {item.tradingAlertThrough.split('-').reverse().join('/')}</p>}{item.status === 'Resolved' && <p className="mt-1 font-semibold">Fechado</p>}</div></div>
+      <div className="flex min-w-0 shrink-0 items-start justify-between gap-3">
+        <div className="min-w-0 flex-1"><p className="truncate text-2xl font-semibold">{item.assetTicker || item.affectedAssets.join(', ') || 'Carteira'}</p></div>
+        <div className="min-w-0 max-w-[58%] shrink text-right text-xs leading-5 sm:max-w-none sm:shrink-0 sm:text-sm sm:leading-normal">
+          <p>Data do documento: {formatDate(item.publishedAt)}</p>
+          {item.tradingAlertThrough && <p className="mt-1 font-semibold">Alerta até {item.tradingAlertThrough.split('-').reverse().join('/')}</p>}
+          {item.status === 'Resolved' ? <p className="mt-1 font-semibold">Fechado</p> : (
+            <span className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />Em aberto
+            </span>
+          )}
+        </div>
+      </div>
       <p className="mt-2 shrink-0 text-xs font-semibold leading-5">Prioridade pessoal: <strong>{radarPriorityLabels[item.priority]}</strong><span aria-hidden="true" className="mx-2 text-slate-400">|</span><span className="inline-block">Ação para a carteira: <strong>{item.actionLabel}</strong></span></p>
       <p className="mt-1 shrink-0 text-xs leading-5">Relevância global: {radarImportanceLabels[item.documentImportance ?? ''] ?? 'desconhecida'} · {radarNoveltyLabels[item.novelty ?? ''] ?? 'novidade desconhecida'} · Impacto: {radarDirectionLabels[item.impactDirection ?? ''] ?? 'indeterminado'}</p>
       <div className="mt-5 min-h-0 flex-1 overflow-y-auto space-y-4">

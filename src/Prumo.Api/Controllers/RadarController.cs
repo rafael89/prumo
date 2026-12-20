@@ -47,7 +47,8 @@ public sealed class RadarController : ControllerBase
             .Where(x => !status.HasValue || x.Representative.Status == status)
             .Where(x => RadarAttentionNowPolicy.RequiresAttention(x.Representative) || x.Representative.Status == AssessmentStatus.Closed)
             .Where(x => !requiresAttention.HasValue || RadarAttentionNowPolicy.RequiresAttention(x.Representative) == requiresAttention)
-            .OrderByDescending(x => x.Rows.Max(r => r.PublishedAt))
+            .OrderBy(x => x.Representative.Status == AssessmentStatus.Closed)
+            .ThenByDescending(x => x.Rows.Max(r => r.PublishedAt))
             .ThenByDescending(x => x.Representative.Id).ToList();
         var total = groups.Count;
         var selected = groups.Skip((page - 1) * pageSize).Take(pageSize).ToList();

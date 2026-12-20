@@ -306,6 +306,35 @@ public sealed class RadarControllerBulkTests
         Assert.Equal(1, response.RequiresAttention);
     }
 
+    [Fact]
+    public async Task Radar_places_older_open_cards_before_newer_closed_cards_across_pages()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = new PrumoDbContext(new DbContextOptionsBuilder<PrumoDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var portfolio = new Portfolio("Carteira teste");
+        var asset = new Asset("TEST", "Ativo teste", AssetType.Stock, "Teste");
+        portfolio.Positions.Add(new PortfolioPosition(portfolio.Id, asset.Id, 10m, 10m, 10m));
+        db.AddRange(portfolio, asset);
+        var now = DateTimeOffset.UtcNow;
+        var open = Enumerable.Range(11, 2).Select(days => AddDocumentAssessment(db, portfolio, asset,
+            ActionRequirement.Review, AssessmentStatus.Active, publishedAt: now.AddDays(-days))).ToList();
+        var closed = Enumerable.Range(1, 10).Select(days => AddDocumentAssessment(db, portfolio, asset,
+            ActionRequirement.Review, AssessmentStatus.Closed, publishedAt: now.AddDays(-days))).ToList();
+        await db.SaveChangesAsync(ct);
+        var controller = new RadarController(db);
+
+        var first = Assert.IsType<RadarResponse>(Assert.IsType<OkObjectResult>(
+            (await controller.Get(portfolio.Id, null, null, null, page: 1, pageSize: 10, ct: ct)).Result).Value);
+        var second = Assert.IsType<RadarResponse>(Assert.IsType<OkObjectResult>(
+            (await controller.Get(portfolio.Id, null, null, null, page: 2, pageSize: 10, ct: ct)).Result).Value);
+
+        Assert.Equal(open.Select(x => x.Id), first.AttentionNow.Select(x => x.AssessmentId));
+        Assert.Equal(closed.Take(8).Select(x => x.Id), first.RecentUpdates.Select(x => x.AssessmentId));
+        Assert.Empty(second.AttentionNow);
+        Assert.Equal(closed.Skip(8).Select(x => x.Id), second.RecentUpdates.Select(x => x.AssessmentId));
+    }
+
     private static PortfolioAssessment AddDocumentAssessment(PrumoDbContext db, Portfolio portfolio, Asset asset, ActionRequirement action, AssessmentStatus status, string summary = "Evento", DateTimeOffset? publishedAt = null)
     {
         var document = new Document(asset.Id, (DocumentType)0, publishedAt ?? DateTimeOffset.UtcNow, "Teste", null, "https://example.com/document", Guid.NewGuid().ToString());
