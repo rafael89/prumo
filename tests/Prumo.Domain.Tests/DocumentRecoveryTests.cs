@@ -22,7 +22,7 @@ namespace Prumo.Domain.Tests;
 public sealed class DocumentRecoveryTests
 {
     [Fact]
-    public void Only_gateway_outages_get_the_extended_schedule()
+    public void Extended_schedule_covers_gateway_status_codes_and_is_bounded()
     {
         foreach (var status in new[] { 502, 503, 504, 520 })
             Assert.True(DocumentDownloadRetryPolicy.IsTemporaryOutage((HttpStatusCode)status));
@@ -83,7 +83,14 @@ public sealed class DocumentRecoveryTests
     }
 
     [RelationalFact]
-    public async Task Resumes_recent_gateway_failure_and_bounds_retries_across_worker_scopes()
+    public Task Resumes_recent_gateway_failure_and_bounds_retries_across_worker_scopes() =>
+        VerifyDownloadRecoveryAsync(timeout: false);
+
+    [RelationalFact]
+    public Task Resumes_recent_timeout_and_bounds_retries_across_worker_scopes() =>
+        VerifyDownloadRecoveryAsync(timeout: true);
+
+    private static async Task VerifyDownloadRecoveryAsync(bool timeout)
     {
         var ct = TestContext.Current.CancellationToken;
         var admin = new NpgsqlConnectionStringBuilder("Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=dev123");
@@ -96,7 +103,7 @@ public sealed class DocumentRecoveryTests
         {
             admin.Database = database;
             var notifications = new Notifications();
-            using var http = new TestDownload();
+            using var http = new TestDownload(timeout);
             await using var services = new ServiceCollection()
                 .AddDbContext<PrumoDbContext>(o => o.UseNpgsql(admin.ConnectionString))
                 .AddScoped<IProcessingJobQueue, PostgresProcessingJobQueue>()
@@ -111,7 +118,7 @@ public sealed class DocumentRecoveryTests
             portfolio.Positions.Add(new(portfolio.Id, asset.Id, 1, 100, 100));
             db.AddRange(asset, portfolio);
             var now = DateTimeOffset.UtcNow;
-            ProcessingJob Seed(int code, DateTimeOffset failedAt)
+            ProcessingJob Seed(string error, DateTimeOffset failedAt)
             {
                 const string url = "https://fnet.bmfbovespa.com.br/fnet/publico/downloadDocumento?id=1";
                 var document = new Document(asset.Id, DocumentType.Communication, now, "CVM/FNET", null,
@@ -120,15 +127,17 @@ public sealed class DocumentRecoveryTests
                 for (var i = 0; i < 3; i++)
                 {
                     job.Start(failedAt);
-                    job.Fail(failedAt, $"Falha no download; documento={document.Id}; host=fnet.bmfbovespa.com.br; HTTP {code}; requisições=1.", 3, TimeSpan.Zero);
+                    job.Fail(failedAt, error, 3, TimeSpan.Zero);
                 }
                 document.MarkError();
                 db.AddRange(document, job);
                 return job;
             }
-            var target = Seed(502, now.AddHours(-1));
-            Seed(404, now);
-            Seed(502, now.AddDays(-8));
+            var error = timeout ? "O download do documento excedeu o tempo limite."
+                : "Falha no download; host=fnet.bmfbovespa.com.br; HTTP 502; requisições=1.";
+            var target = Seed(error, now.AddHours(-1));
+            Seed("Falha no download; host=fnet.bmfbovespa.com.br; HTTP 404; requisições=1.", now);
+            Seed(error, now.AddDays(-8));
             await db.SaveChangesAsync(ct);
             db.ChangeTracker.Clear();
             await db.Database.MigrateAsync(ct);
@@ -168,7 +177,7 @@ public sealed class DocumentRecoveryTests
             Assert.Equal(7, failed.Attempts);
             Assert.Equal(DocumentProcessingStatus.Error, failed.ProcessingStatus);
             Assert.Null(failed.RetryAt);
-            Assert.Contains("HTTP 502", failed.LastError);
+            Assert.Contains(timeout ? "etapa=cabeçalhos" : "HTTP 502", failed.LastError);
             Assert.Equal(3, (await ReadStatus()).FailedCount);
             Assert.Equal(LogLevel.Error, Assert.Single(notifications.Messages).Level);
 
@@ -196,13 +205,16 @@ public sealed class DocumentRecoveryTests
         public void Enqueue(DiscordLogNotification notification) => Messages.Add(notification);
     }
 
-    private sealed class TestDownload : HttpMessageHandler, IHttpClientFactory
+    private sealed class TestDownload(bool timeout) : HttpMessageHandler, IHttpClientFactory
     {
         public bool Available { get; set; }
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(Available ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("%PDF-1.7"u8.ToArray()) }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!Available && timeout) throw new TimeoutException();
+            return Task.FromResult(Available ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("%PDF-1.7"u8.ToArray()) }
                 : new HttpResponseMessage(HttpStatusCode.BadGateway));
+        }
     }
 
     private sealed class Storage : IFileStorage

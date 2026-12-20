@@ -156,6 +156,68 @@ public sealed class DocumentDownloadWorkerTests
     }
 
     [Fact]
+    public async Task UsaEnderecoPublicadoQuandoCorpoDaConsultaCvmTrava()
+    {
+        using var handler = new DownloadHandler(0, createResponse: count => count == 1
+            ? new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new TestContent((_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token))
+            }
+            : HtmlResponse(OfficialHtml));
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(2) };
+        using var fixture = new Fixture();
+
+        var result = await fixture.Worker.DownloadPayloadAsync(client, Guid.NewGuid(), CvmPublishedUrl, TestContext.Current.CancellationToken);
+
+        Assert.Equal(DocumentPayloadKind.Html, result.Kind);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(new Uri(CvmPublishedUrl), handler.Requests[1].RequestUri);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task LimitaEsperaPorCabecalhosEmCadaRotaCvm(int stalledRequests)
+    {
+        using var handler = new DownloadHandler(0, stalledHeaders: stalledRequests);
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+        using var fixture = new Fixture(new JobProcessingOptions { DownloadHeadersTimeout = TimeSpan.FromMilliseconds(100) });
+        var id = Guid.NewGuid();
+        var download = fixture.Worker.DownloadPayloadAsync(client, id, CvmPublishedUrl, TestContext.Current.CancellationToken);
+        if (stalledRequests == 1)
+        {
+            Assert.Equal(DocumentPayloadKind.Pdf, (await download).Kind);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(() => download);
+            Assert.Contains(id.ToString(), error.Message);
+            Assert.Contains("host=www.rad.cvm.gov.br", error.Message);
+            Assert.Contains("rota=/ENET/frmDownloadDocumento.aspx", error.Message);
+            Assert.Contains("etapa=cabeçalhos", error.Message);
+            Assert.DoesNotContain("numProtocolo", error.Message);
+        }
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(new Uri(CvmPublishedUrl), handler.Requests[1].RequestUri);
+    }
+
+    [Fact]
+    public async Task PreservaTimeoutDaConsultaQuandoEnderecoPublicadoRetornaPaginaSemDocumento()
+    {
+        using var handler = new DownloadHandler(0, createResponse: _ => HtmlResponse(CvmDownloadPage), stalledHeaders: 1);
+        using var client = new HttpClient(handler);
+        using var fixture = new Fixture(new JobProcessingOptions { DownloadHeadersTimeout = TimeSpan.FromMilliseconds(100) });
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => fixture.Worker.DownloadPayloadAsync(
+            client, Guid.NewGuid(), CvmPublishedUrl, TestContext.Current.CancellationToken));
+
+        Assert.Contains("rota=/ENETCONSULTA/frmDownloadDocumento.aspx", error.Message);
+        Assert.Contains("InvalidDataException", error.Message);
+        Assert.DoesNotContain("numProtocolo", error.Message);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
     public async Task Cancels_a_stalled_body_after_receiving_headers()
     {
         using var handler = new DownloadHandler(0, createResponse: _ => new(HttpStatusCode.OK)
@@ -165,8 +227,9 @@ public sealed class DocumentDownloadWorkerTests
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(1) };
         using var fixture = new Fixture();
 
-        await Assert.ThrowsAsync<TimeoutException>(() => fixture.Worker.DownloadPayloadAsync(
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => fixture.Worker.DownloadPayloadAsync(
             client, Guid.NewGuid(), "https://example.test/document.pdf", TestContext.Current.CancellationToken));
+        Assert.Contains("etapa=corpo", error.Message);
         Assert.Single(handler.Requests);
     }
 
@@ -203,26 +266,27 @@ public sealed class DocumentDownloadWorkerTests
     };
 
     private sealed class DownloadHandler(int failures, int status = 520, Action? onFailure = null,
-        Func<int, HttpResponseMessage>? createResponse = null) : HttpMessageHandler
+        Func<int, HttpResponseMessage>? createResponse = null, int stalledHeaders = 0) : HttpMessageHandler
     {
         public List<HttpRequestMessage> Requests { get; } = [];
         public List<(string Accept, string Referer, string UserAgent)> Headers { get; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests.Add(request);
+            if (Requests.Count <= stalledHeaders) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             Headers.Add((request.Headers.Accept.ToString(), request.Headers.Referrer?.ToString() ?? "", request.Headers.UserAgent.ToString()));
             var failed = Requests.Count <= failures;
             if (failed)
             {
                 onFailure?.Invoke();
-                return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status));
+                return new HttpResponseMessage((HttpStatusCode)status);
             }
 
-            return Task.FromResult(createResponse?.Invoke(Requests.Count) ?? new HttpResponseMessage(HttpStatusCode.OK)
+            return createResponse?.Invoke(Requests.Count) ?? new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent("%PDF-1.7"u8.ToArray())
-            });
+            };
         }
     }
 
@@ -232,8 +296,8 @@ public sealed class DocumentDownloadWorkerTests
         private readonly WorkerMetrics metrics = new();
         public DocumentDownloadWorker Worker { get; }
 
-        public Fixture() => Worker = new DocumentDownloadWorker(services.GetRequiredService<IServiceScopeFactory>(),
-            new ClientFactory(), Options.Create(new JobProcessingOptions()), NullLogger<DocumentDownloadWorker>.Instance,
+        public Fixture(JobProcessingOptions? options = null) => Worker = new DocumentDownloadWorker(services.GetRequiredService<IServiceScopeFactory>(),
+            new ClientFactory(), Options.Create(options ?? new JobProcessingOptions()), NullLogger<DocumentDownloadWorker>.Instance,
             metrics, Options.Create(new DocumentRetentionOptions()));
 
         public void Dispose()

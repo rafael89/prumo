@@ -136,7 +136,8 @@ public sealed class DocumentDownloadWorker : BackgroundService
                 return;
             }
 
-            var outage = exception is HttpRequestException http && DocumentDownloadRetryPolicy.IsTemporaryOutage(http.StatusCode);
+            var outage = exception is TimeoutException { InnerException: OperationCanceledException or TimeoutException }
+                || exception is HttpRequestException http && DocumentDownloadRetryPolicy.IsTemporaryOutage(http.StatusCode);
             var maxAttempts = outage ? DocumentDownloadRetryPolicy.MaxAttempts : options.MaxAttempts;
             var delay = outage ? DocumentDownloadRetryPolicy.DelayAfter(persistedJob.Attempts) : options.RetryDelay;
             var retry = persistedJob.Fail(DateTimeOffset.UtcNow, exception.Message, maxAttempts, delay);
@@ -175,7 +176,7 @@ public sealed class DocumentDownloadWorker : BackgroundService
             throw new InvalidOperationException("Documento sem URL de download.");
         }
 
-        var client = httpClientFactory.CreateClient("documents");
+        using var client = httpClientFactory.CreateClient("documents");
         var (payload, payloadKind) = await DownloadPayloadAsync(client, job.Document.Id, job.Document.DownloadUrl, cancellationToken);
 
         await using var content = new MemoryStream(payload, writable: false);
@@ -199,38 +200,63 @@ public sealed class DocumentDownloadWorker : BackgroundService
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(client.Timeout);
+        Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri);
+        var consultationUrl = GetCvmConsultationUrl(uri);
+        Exception? consultationTimeout = null;
+        var stage = "cabeçalhos";
         try
         {
-            return await FetchPayloadAsync(client, documentId, downloadUrl, deadline.Token);
+            if (consultationUrl is not null)
+            {
+                try
+                {
+                    return await ConsultCvmAsync(client, documentId, consultationUrl, deadline.Token);
+                }
+                catch (Exception exception) when (exception is HttpRequestException or InvalidDataException or TimeoutException or OperationCanceledException)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    if (exception is OperationCanceledException or TimeoutException) consultationTimeout = exception;
+                    logger.LogDebug(exception, "Consulta CVM indisponível, tentando o endereço publicado para {DocumentId}.", documentId);
+                }
+            }
+
+            using var response = await SendPublishedDownloadAsync(client, documentId, downloadUrl, uri, deadline.Token);
+            stage = "corpo";
+            return await ReadDocumentPayloadAsync(response, documentId, uri, deadline.Token);
         }
-        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
         {
-            throw new TimeoutException("O download do documento excedeu o tempo limite.", exception);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TimeoutException($"O download do documento excedeu o tempo limite. documento={documentId}; host={uri?.Host}; rota={uri?.AbsolutePath}; etapa={stage}", exception);
+        }
+        catch (Exception exception) when (consultationTimeout is not null
+            && exception is InvalidDataException or HttpRequestException { StatusCode: null })
+        {
+            // A login page or broken transfer at the published URL must not hide a consultation timeout.
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TimeoutException($"O download do documento excedeu o tempo limite. documento={documentId}; host={uri?.Host}; rota={consultationUrl?.AbsolutePath}; etapa=consulta; falha no endereço publicado={exception.GetType().Name}", consultationTimeout);
         }
     }
 
-    private async Task<(byte[] Payload, DocumentPayloadKind Kind)> FetchPayloadAsync(
-        HttpClient client, Guid documentId, string downloadUrl, CancellationToken cancellationToken)
+    private async Task<(byte[] Payload, DocumentPayloadKind Kind)> ConsultCvmAsync(
+        HttpClient client, Guid documentId, Uri consultationUrl, CancellationToken cancellationToken)
     {
-        Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri);
-        if (GetCvmConsultationUrl(uri) is { } consultationUrl)
-        {
-            try
-            {
-                using var consultation = await client.GetAsync(consultationUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                consultation.EnsureSuccessStatusCode();
-                return await ReadDocumentPayloadAsync(consultation, documentId, consultationUrl, cancellationToken);
-            }
-            catch (Exception exception) when (exception is HttpRequestException or InvalidDataException
-                || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                logger.LogDebug(exception, "Consulta CVM indisponível, tentando o endereço publicado para {DocumentId}.", documentId);
-            }
-        }
+        // Reserve half the overall deadline for the published URL, even if the consultation body stalls.
+        using var consultationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (client.Timeout != Timeout.InfiniteTimeSpan)
+            consultationDeadline.CancelAfter(client.Timeout / 2);
+        using var request = new HttpRequestMessage(HttpMethod.Get, consultationUrl);
+        using var consultation = await SendForHeadersAsync(client, request, consultationDeadline.Token);
+        consultation.EnsureSuccessStatusCode();
+        return await ReadDocumentPayloadAsync(consultation, documentId, consultationUrl, consultationDeadline.Token);
+    }
 
-        using var response = await SendPublishedDownloadAsync(client, documentId, downloadUrl, uri, cancellationToken);
-        return await ReadDocumentPayloadAsync(response, documentId, uri, cancellationToken);
+    private async Task<HttpResponseMessage> SendForHeadersAsync(
+        HttpClient client, HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        using var headers = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        headers.CancelAfter(options.DownloadHeadersTimeout);
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headers.Token);
     }
 
     private static async Task<(byte[] Payload, DocumentPayloadKind Kind)> ReadDocumentPayloadAsync(
@@ -269,7 +295,7 @@ public sealed class DocumentDownloadWorker : BackgroundService
                 request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
             }
 
-            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            var response = await SendForHeadersAsync(client, request, cancellationToken);
             if ((int)response.StatusCode == 520 && attempt < 2)
             {
                 response.Dispose();
@@ -316,6 +342,7 @@ public sealed class DocumentDownloadWorker : BackgroundService
 
 public sealed class JobProcessingOptions
 {
+    public TimeSpan DownloadHeadersTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(20);
     public TimeSpan Lease { get; set; } = TimeSpan.FromMinutes(30);
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMinutes(1);
