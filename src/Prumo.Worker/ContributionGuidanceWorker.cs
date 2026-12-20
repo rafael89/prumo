@@ -41,8 +41,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                         Candidates = workItem.Candidates.Where(c => c.HasPosition && c.CurrentValue > 0 && c.Identity.AssetId.HasValue)
                             .Select(c => ContributionFinancialContext.AsOf(c, workItem.Baseline.GeneratedAt)).ToArray()
                     };
-                    var investorPolicy = InvestorPolicy.Current;
-                    PortfolioDecision FallbackDecision() => new PortfolioDecisionService().DecideDeterministically(guidance.RequestedAmount, workItem.Candidates, investorPolicy, workItem.Planning);
+                    PortfolioDecision FallbackDecision() => new PortfolioDecisionService().DecideDeterministically(guidance.RequestedAmount, workItem.Candidates, InvestorPolicy.Current, workItem.Planning);
                     var usedFallback = false;
                     var executionPath = "normal";
                     var eligibleCandidates = workItem.Candidates.Where(candidate => candidate.EligibleForContribution).ToArray();
@@ -72,6 +71,8 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                         try
                         {
                             var provider = scope.ServiceProvider.GetRequiredService<IContributionIntelligenceProvider>();
+                            // Only observed purchases, never recommendation frequency or simulated plans.
+                            var investorPolicy = InvestorPolicy.Current with { ObservedPurchases = workItem.Planning?.Pace };
                             var (proposal, allocations, retryCount) = await ProposeValidatedAllocationAsync(
                                 provider, job.PortfolioId,
                                 guidance.RequestedAmount, workItem.Candidates, investorPolicy, stoppingToken);

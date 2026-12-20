@@ -20,6 +20,16 @@ public sealed record InvestorPolicy(
     public static InvestorPolicy Current { get; } = new(
         "long-term-income", "v1", "long_term_income", "10y_plus",
         "contributions_only", false, "gradual", true);
+
+    public string? DescribeStrategy() => Strategy == "long_term_income"
+        ? "Construir renda passiva sustentável no longo prazo. A qualidade econômica pesa mais que o rendimento imediato isolado. " +
+          "Compare evolução operacional, sustentabilidade das distribuições, crescimento patrimonial, riscos e preço de entrada. " +
+          "As metas orientam a estratégia. Uma oportunidade relevante pode justificar ampliar temporariamente o desvio. " +
+          "Pondere a concentração junto aos benefícios econômicos da decisão."
+        : null;
+
+    [JsonIgnore]
+    public ContributionPace? ObservedPurchases { get; init; }
 }
 
 internal static class ContributionRecency

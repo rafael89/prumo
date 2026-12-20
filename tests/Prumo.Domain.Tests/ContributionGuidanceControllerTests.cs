@@ -351,6 +351,129 @@ public sealed class ContributionGuidanceControllerTests
     }
 
     [Fact]
+    public async Task Prompts_keep_compatible_qualified_history_and_ignore_unexecuted_suggestions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = CreateDbContext();
+        var (portfolio, targets) = await SeedPortfolioAsync(db);
+        var asset = await db.Assets.SingleAsync(ct);
+        var now = DateTimeOffset.UtcNow;
+        var date = DateOnly.FromDateTime(now.UtcDateTime).AddMonths(-1);
+        var previous = AddCompletedGuidance(db, portfolio, targets, "previous");
+        previous.ReplaceAllocations([new(previous.Id, asset.Id, 125, "unexecuted", 1, "[]")]);
+        void Fact(DateOnly period, FinancialFactMetric metric, decimal value, string evidence, FinancialPeriodType type)
+        {
+            var document = new Document(asset.Id, DocumentType.QuarterlyReport, now.AddDays(-1),
+                "test", null, "https://example.test/doc", Guid.NewGuid().ToString());
+            db.AddRange(document, new DocumentFinancialFact(document.Id, asset.Id, metric, period, type, value,
+                "BRL", "currency", evidence, .9m));
+        }
+        Fact(date, FinancialFactMetric.NetIncome, 125, "Lucro recorrente consolidado", FinancialPeriodType.Quarterly);
+        Fact(date.AddYears(-1), FinancialFactMetric.NetIncome, 100, "Lucro recorrente consolidado", FinancialPeriodType.Quarterly);
+        Fact(date.AddYears(-1), FinancialFactMetric.NetIncome, 40, "Lucro recorrente individual", FinancialPeriodType.Quarterly);
+        Fact(date.AddYears(-1), FinancialFactMetric.NetIncome, 400, "Lucro recorrente consolidado", FinancialPeriodType.Annual);
+        Fact(date.AddYears(-1), FinancialFactMetric.NetIncome, 500, "Lucro líquido consolidado", FinancialPeriodType.Quarterly);
+        Fact(date, FinancialFactMetric.TotalDebt, 150, "Dívida líquida", FinancialPeriodType.PointInTime);
+        Fact(date.AddYears(-1), FinancialFactMetric.TotalDebt, 200, "Dívida bruta", FinancialPeriodType.PointInTime);
+        await db.SaveChangesAsync(ct);
+        await CreateController(db).Generate(portfolio.Id, new(400), ct);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(x => x.Status == ContributionGuidanceJobStatus.Queued, ct);
+        var work = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson)!.ToRuntime();
+        Assert.Equal(1, work.Planning!.Memory.Recommendations);
+        Assert.Equal(0, work.Planning.Memory.WithPurchases);
+        var intel = Assert.Single(work.Candidates).CandidateIntelligence!;
+        Assert.Empty(intel.History!.Trends);
+        Assert.Equal(0, intel.History.Adjustment);
+        foreach (var candidate in PromptCandidates(work))
+        {
+            Assert.Equal(asset.Name, candidate.GetProperty("name").GetString());
+            Assert.False(candidate.TryGetProperty("recentContributionCount", out _));
+            var trend = Assert.Single(candidate.GetProperty("financialContext").GetProperty("localHistory")
+                .GetProperty("trends").EnumerateArray());
+            Assert.Equal("NetIncome.Recurring.Consolidated", trend[0].GetString());
+            Assert.Equal(25, trend[3].GetDecimal());
+            Assert.Equal("Quarterly", trend[4].GetString());
+            Assert.Equal(100, trend[5].GetDecimal());
+            Assert.Equal(125, trend[6].GetDecimal());
+            Assert.Equal("BRL", trend[8].GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(AssetType.Stock)]
+    [InlineData(AssetType.Fii)]
+    public async Task Event_payments_are_per_unit_deduplicated_and_isolated_from_future_announcements_and_cash_flows(AssetType type)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = CreateDbContext();
+        var portfolio = new Portfolio("Teste");
+        var stock = type == AssetType.Stock;
+        var asset = new Asset(stock ? "TEST3" : "TEST11", "Ativo", type, null);
+        var now = DateTimeOffset.UtcNow;
+        var date = new DateOnly(now.Year, now.Month, 10).AddMonths(-2);
+        db.AddRange(portfolio, asset, new TargetAllocation(portfolio.Id, asset.AssetClass, 100),
+            new PortfolioPosition(portfolio.Id, asset.Id, 10, 10, 10),
+            new PortfolioCashFlow(portfolio.Id, PortfolioCashFlowType.Income, 800, now.AddMonths(-2), FinancialSource.Manual, asset.Id));
+        void Event(string text)
+        {
+            var doc = new Document(asset.Id, DocumentType.Communication, now.AddMonths(-1), "test", null,
+                "https://example.test/doc", Guid.NewGuid().ToString(), sourceCategory: stock ? "Aviso aos Acionistas" : "Aviso aos Cotistas",
+                sourceType: stock ? null : "Rendimentos e Amortizações");
+            var analysis = new DocumentAnalysis(Guid.NewGuid(), doc.Id, "test", "test", AnalysisImportance.Informative,
+                AnalysisClassification.Distribution, false, SuggestedAction.NoAction, "Aviso de distribuição", "Impacto", "Impacto", [asset.Ticker], 1, "{}");
+            var evt = new InvestmentEvent(analysis.Id, InvestmentEventType.Distribution, now.AddMonths(-1), "Aviso", [text]);
+            evt.AffectedAssets.Add(asset);
+            db.AddRange(doc, analysis, evt);
+        }
+        var distribution = stock ? "Dividendos pagos de R$ 0,50 por ação" : "Rendimentos pagos de R$ 0,50 por cota";
+        Event($"{distribution}, pagamento em {date:dd/MM/yyyy}.");
+        Event($"{distribution}, pagamento em {date:dd/MM/yyyy}.");
+        Event($"{distribution}, pagamento em {date.AddMonths(4):dd/MM/yyyy}.");
+        Event($"{distribution}, pagamento previsto em {date.AddDays(1):dd/MM/yyyy}.");
+        Event($"Amortização. {distribution}, pagamento em {date.AddDays(2):dd/MM/yyyy}.");
+        Event($"Extraordinário. {distribution}, pagamento em {date.AddDays(3):dd/MM/yyyy}.");
+        Event($"Não houve pagamento. {distribution}, pagamento em {date.AddDays(4):dd/MM/yyyy}.");
+        Event($"{distribution.Replace("R$", "EUR")}, pagamento em {date.AddDays(5):dd/MM/yyyy}.");
+        Event($"B3SA3. {distribution}, pagamento em {date.AddDays(6):dd/MM/yyyy}.");
+        Event($"{distribution.Replace("pagos", "creditados")}, pagamento em {date.AddDays(7):dd/MM/yyyy}.");
+        await db.SaveChangesAsync(ct);
+        await CreateController(db).Generate(portfolio.Id, new(400), ct);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(ct);
+        var work = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson)!.ToRuntime();
+        Assert.Empty(Assert.Single(work.Candidates).CandidateIntelligence!.History!.Payments());
+        foreach (var candidate in PromptCandidates(work))
+        {
+            var payments = candidate.GetProperty("financialContext").GetProperty("localHistory").GetProperty("distributions");
+            Assert.Equal(2, payments.GetArrayLength());
+            Assert.Single(payments.EnumerateArray(), x => x.GetProperty("extraordinary").GetBoolean());
+            Assert.All(payments.EnumerateArray(), entry =>
+            {
+                Assert.Equal(stock ? "Dividend" : "Income", entry.GetProperty("kind").GetString());
+                Assert.Equal(1, entry.GetProperty("payments").GetInt32());
+                Assert.Equal(.5m, entry.GetProperty("observedPerShare").GetDecimal());
+                Assert.False(entry.TryGetProperty("annualPerShare", out _));
+            });
+        }
+    }
+
+    private static IEnumerable<JsonElement> PromptCandidates(ContributionGuidanceWorkItem work)
+    {
+        var policy = InvestorPolicy.Current with { ObservedPurchases = work.Planning?.Pace };
+        var id = work.Baseline.PortfolioId;
+        var amount = work.Baseline.ContributionAmount;
+        var candidates = work.Candidates.Select(c => ContributionFinancialContext.AsOf(c, work.Baseline.GeneratedAt)).ToArray();
+        foreach (var prompt in new[] {
+            ContributionIntelligencePrompt.BuildAllocationProposal(id, amount, candidates, [], policy),
+            ContributionIntelligencePrompt.BuildAllocationReview(id, amount, candidates, [], policy, CompositionProjectionEvaluator.Project(candidates, [])) })
+        {
+            Assert.DoesNotContain("recommendations", prompt, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("unexecuted", prompt);
+            using var doc = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{", StringComparison.Ordinal) + 1)..]);
+            yield return doc.RootElement.GetProperty("eligibleCandidates")[0].Clone();
+        }
+    }
+
+    [Fact]
     public async Task Fii_history_respects_official_restatements_including_missing_revised_values()
     {
         await using var db = CreateDbContext();

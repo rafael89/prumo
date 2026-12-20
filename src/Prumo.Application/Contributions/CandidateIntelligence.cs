@@ -43,6 +43,15 @@ public sealed record CandidateIntelligence(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ContributionFinancialHistory? History { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssetName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UncertainRecentPurchases { get; init; }
+    // Supplemental observations are for the two prompts only. Keep History and its local signals unchanged.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FinancialTrend[]? QualifiedTrends { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DistributionHistory[]? DocumentedPayments { get; init; }
     public IReadOnlyList<MetricEvidenceResolution> MetricEvidence { get; init; } = Array.Empty<MetricEvidenceResolution>();
     public IReadOnlyList<CandidateDimensionCoverage> DimensionalCoverage { get; init; } = Array.Empty<CandidateDimensionCoverage>();
     public CandidateFreshness? Freshness { get; init; }
@@ -130,6 +139,7 @@ public static class CandidateIntelligenceBuilder
             ? CandidateIntelligenceCoverage.High : availableCount > 0 ? CandidateIntelligenceCoverage.Medium : CandidateIntelligenceCoverage.Low;
         return new(candidate.CandidateKey, structural, fundamentals, valuation, income, eventContexts, assessments, allEvidence, coverage)
         {
+            AssetName = asset.Name.Equals(asset.Ticker, StringComparison.OrdinalIgnoreCase) ? null : asset.Name,
             MetricEvidence = metricEvidence.Metrics,
             DimensionalCoverage = dimensions,
             Freshness = new(CandidateFreshnessPolicy.Version,

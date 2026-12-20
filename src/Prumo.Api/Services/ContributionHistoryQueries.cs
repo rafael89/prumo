@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using System.Text.RegularExpressions;
 using Prumo.Application.Contributions;
 using Prumo.Application.Documents;
 using Prumo.Domain.Entities;
@@ -19,6 +20,7 @@ internal static class ContributionHistoryQueries
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var from = today.AddYears(-3).AddMonths(-4);
         var series = eligible.ToDictionary(x => x.AssetId, _ => new List<FinancialObservation>());
+        var supplemental = eligible.ToDictionary(x => x.AssetId, _ => new List<FinancialObservation>());
         var actions = new Dictionary<Guid, DateOnly>();
         if (stocks.Length > 0)
         {
@@ -51,8 +53,10 @@ internal static class ContributionHistoryQueries
                 var fact = FinancialFactSemantics.Interpret(assets[f.AssetId].Ticker, new(f.Metric.ToString(), f.Value,
                     f.Unit, f.Currency, f.ReferencePeriod, f.ReferencePeriod, f.PeriodType, null, f.ExtractedAt,
                     MetricEvidenceSourceType.Document, null, f.Evidence, null));
-                if (fact.Exclusion == null && fact.PeriodType is { } period && fact.Metric == f.Metric.ToString())
-                    series[f.AssetId].Add(new(fact.Metric, f.ReferencePeriod, f.Value, period, f.Unit, f.Currency, f.ExtractedAt, "Document"));
+                if (fact.Exclusion != null || fact.PeriodType is not { } period) continue;
+                // Keep the full semantic key. Accumulated periods with no exact period type stay out.
+                var target = fact.Metric == f.Metric.ToString() ? series : supplemental;
+                target[f.AssetId].Add(new(fact.Metric, f.ReferencePeriod, f.Value, period, f.Unit, f.Currency, f.ExtractedAt, "Document"));
             }
 
             var ratios = await db.AssetValuationSnapshots.AsNoTracking()
@@ -85,24 +89,34 @@ internal static class ContributionHistoryQueries
 
             var notices = await db.Documents.AsNoTracking().Where(x => assetIds.Contains(x.AssetId)
                     && x.PublishedAt <= now && x.PublishedAt >= now.AddMonths(-16))
-                .Select(x => new { x.Id, x.AssetId, x.SourceCategory, x.SourceType, x.PublishedAt,
-                    Summary = db.DocumentAnalyses.Where(a => a.DocumentId == x.Id && a.CreatedAt <= now)
-                        .OrderByDescending(a => a.CreatedAt).Select(a => a.Summary).FirstOrDefault() })
+                .Select(x => new { x.Id, x.AssetId, x.SourceCategory, x.SourceType, x.SourceSpecies, x.PublishedAt,
+                    Analysis = db.DocumentAnalyses.Where(a => a.DocumentId == x.Id && a.CreatedAt <= now)
+                        .OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id).Select(a => new { a.Id, a.Summary }).FirstOrDefault() })
                 .ToListAsync(ct);
+            var analysisIds = notices.Where(x => x.Analysis != null).Select(x => x.Analysis!.Id).ToArray();
+            var events = await db.InvestmentEvents.AsNoTracking()
+                .Where(e => analysisIds.Contains(e.DocumentAnalysisId) && e.CreatedAt <= now && (e.OccurredAt == null || e.OccurredAt <= now)
+                    && e.EventType == InvestmentEventType.Distribution && e.AffectedAssets.Any(a => a.Id == e.DocumentAnalysis!.Document!.AssetId))
+                .Select(e => new { e.DocumentAnalysisId, e.Summary, e.Facts }).ToListAsync(ct);
+            var factsByAnalysis = events.ToLookup(e => e.DocumentAnalysisId);
             foreach (var doc in notices)
             {
-                if (doc.Summary is not { } summary || System.Text.RegularExpressions.Regex.IsMatch(summary,
-                    @"(?i)amortiza|restitui|devolução de capital|cancelad|suspens|não haverá|US\$")) continue;
+                if (doc.Analysis is not { } analysis) continue;
+                var summary = analysis.Summary;
                 var ticker = assets[doc.AssetId].Ticker;
-                if (System.Text.RegularExpressions.Regex.Matches(summary, @"\b[A-Z]{4}\d{1,2}\b")
-                    .Any(m => !m.Value.Equals(ticker, StringComparison.OrdinalIgnoreCase))) continue;
-                var extra = System.Text.RegularExpressions.Regex.IsMatch(summary, @"(?i)extraordin|não recorrente|especial\b");
-                void AddPayment(string kind, DateOnly date, decimal value, DateOnly? basisDate, string basis)
+                bool Unsafe(string text) => Regex.IsMatch(text, @"(?i)amortiza|restitui|devolução de capital|cancelad|suspens|não haverá|US\$")
+                    || Regex.Matches(text, @"\b[A-Z]{4}\d{1,2}\b").Any(m => !m.Value.Equals(ticker, StringComparison.OrdinalIgnoreCase));
+                if (Unsafe(summary)) continue;
+                static bool Extraordinary(string text) => Regex.IsMatch(text, @"(?i)extraordin|não recorrente|especial\b");
+                var extra = Extraordinary(summary);
+                void AddPayment(string kind, DateOnly date, decimal value, DateOnly? basisDate, string basis, bool fromEvent = false)
                 {
+                    if (fromEvent && date > DateOnly.FromDateTime(doc.PublishedAt.UtcDateTime)) return;
                     if (date <= today && !(basisDate > date) && value > 0)
-                        series[doc.AssetId].Add(new(kind, date, value, FinancialPeriodType.PointInTime, "currency", "BRL",
+                        (fromEvent ? supplemental : series)[doc.AssetId].Add(new(kind, date, value, FinancialPeriodType.PointInTime, "currency", "BRL",
                             doc.PublishedAt, doc.Id.ToString()) { Basis = basis, Extraordinary = extra, BaseDate = basisDate });
                 }
+                var before = series[doc.AssetId].Count;
                 if (funds.ContainsKey(doc.AssetId))
                 {
                     if (FiiDistributionNoticeParser.IsNotice(doc.SourceCategory, doc.SourceType)
@@ -114,6 +128,32 @@ internal static class ContributionHistoryQueries
                 {
                     foreach (var notice in StockDividendNoticeParser.ParseAll(summary, ticker))
                         AddPayment(notice.Type.ToString(), notice.PaymentDate, notice.AmountPerShare, notice.BaseDate, notice.AmountBasis.ToString());
+                }
+
+                // Fallback only. Never assemble an amount and a date from different statements.
+                if (series[doc.AssetId].Count != before) continue;
+                foreach (var evt in factsByAnalysis[analysis.Id])
+                {
+                    var evidence = string.Join(" ", evt.Facts.Prepend(evt.Summary).Prepend(summary));
+                    if (Unsafe(evidence) || Regex.IsMatch(evidence, @"(?i)previst|programad|serão|será|propost|a (?:ser|serem) pag|não (?!recorrente)|adiad|USD|EUR")
+                        || Regex.Matches(evidence, @"(?i)\b[A-Z][A-Z0-9]{3}\d{1,2}\b").Any(m => !m.Value.Equals(ticker, StringComparison.OrdinalIgnoreCase))) continue;
+                    var amounts = evt.Facts.Where(f => f.Contains("R$", StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (amounts is not [var fact] || !Regex.IsMatch(fact, @"(?i)\b(?:pag[oa]s?|pagamento (?:realizado|efetuado))\b")) continue;
+                    extra = Extraordinary(evidence);
+                    if (funds.ContainsKey(doc.AssetId))
+                    {
+                        if (FiiDistributionNoticeParser.IsNotice(doc.SourceCategory, doc.SourceType)
+                            && fact.Contains("rendimento", StringComparison.OrdinalIgnoreCase)
+                            && FiiDistributionNoticeParser.ParseAnalysisSummary(fact) is { } payment)
+                            AddPayment("DistributionPerShare", payment.PaymentDate, payment.AmountPerUnit, payment.BaseDate, "Unspecified", true);
+                    }
+                    else
+                    {
+                        var isNotice = DocumentClassificationPolicy.IsShareholderNotice(doc.SourceCategory, doc.SourceType, doc.SourceSpecies);
+                        foreach (var payment in DividendForecastCalculator.ParseStockNotices(fact, ticker, isNotice))
+                            AddPayment(payment.Type.ToString(), payment.PaymentDate, payment.AmountPerShare,
+                                payment.BaseDate, payment.AmountBasis.ToString(), true);
+                    }
                 }
             }
         }
@@ -143,7 +183,22 @@ internal static class ContributionHistoryQueries
             if (!series.TryGetValue(c.AssetId, out var items) || c.CandidateIntelligence is null) return c;
             var history = ContributionFinancialHistoryCalculator.Calculate(c.AssetType, items, now, c.HasPosition ? c.UnitPrice : null,
                 actions.TryGetValue(c.AssetId, out var date) ? date : null);
-            return c with { CandidateIntelligence = c.CandidateIntelligence with { History = history } };
+            var intel = c.CandidateIntelligence with { History = history };
+            var extra = supplemental[c.AssetId];
+            if (extra.Count > 0)
+            {
+                var hasPayments = extra.Any(x => x.Metric is "DistributionPerShare" or "Dividend" or "Jcp");
+                if (hasPayments)
+                    extra.AddRange(items.Where(x => x.Metric is "Close" or "DistributionPerShare" or "Dividend" or "Jcp"));
+                var context = ContributionFinancialHistoryCalculator.Calculate(c.AssetType, extra, now, c.UnitPrice,
+                    actions.TryGetValue(c.AssetId, out var actionDate) ? actionDate : null);
+                intel = intel with
+                {
+                    QualifiedTrends = context.Trends.Where(t => t.Metric != "DistributionPerShare").ToArray(),
+                    DocumentedPayments = hasPayments ? context.Payments().ToArray() : null
+                };
+            }
+            return c with { CandidateIntelligence = intel };
         }).ToArray());
     }
 }

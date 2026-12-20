@@ -13,6 +13,16 @@ public sealed record UnderlyingSectorExposure(
 
 public static class SectorExposureSemantics
 {
+    // InferFundType also supplies a default for the local engine. Never present that default as evidence.
+    public static FundType? InferredFundTypeForPrompt(AssetType assetType, string? sector)
+    {
+        if (assetType != AssetType.Fii || string.IsNullOrWhiteSpace(sector)) return null;
+        var type = InferFundType(assetType, sector);
+        if (type != FundType.Brick) return type;
+        return sector.Trim().ToLowerInvariant() is "logistics real estate" or "industrial real estate"
+            or "shopping centers" or "urban retail real estate" or "brick" ? FundType.Brick : null;
+    }
+
     public static FundType InferFundType(AssetType assetType, string? sector) =>
         assetType == AssetType.Fii && string.Equals(sector?.Trim(), "Fund of Funds", StringComparison.OrdinalIgnoreCase)
             ? FundType.FundOfFunds

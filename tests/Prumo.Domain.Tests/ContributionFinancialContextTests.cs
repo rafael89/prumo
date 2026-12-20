@@ -224,6 +224,51 @@ public sealed class ContributionFinancialContextTests
     }
 
     [Fact]
+    public void Both_passes_share_strategy_and_observed_purchases_without_technical_or_inferred_preferences()
+    {
+        var id = Guid.NewGuid();
+        var at = DateTimeOffset.UtcNow;
+        var stock = Stock() with { AnalysisAt = at, RecentContributionCount = 2,
+            RecentContributionAmount = 72, LastContributionAt = at.AddDays(-10),
+            GeographicExposures = [new("BR", 100, "catalog", "technical-reference")],
+            GeographicExposureCoverage = ExposureCoverage.Complete };
+        var fund = Stock() with { AssetType = AssetType.Fii, AssetClass = AssetClass.Fii, Ticker = "TEST11",
+            Sector = "Real Estate", FundType = FundType.Brick, CurrentClassWeight = 80, TargetClassWeight = 70 };
+        var policy = InvestorPolicy.Current with { ObservedPurchases = new(3, 250) };
+        ContributionCandidate[] candidates = [stock, fund];
+        var proposal = ContributionIntelligencePrompt.BuildAllocationProposal(id, 100, candidates, [], policy);
+        var review = ContributionIntelligencePrompt.BuildAllocationReview(id, 100, candidates, [], policy,
+            CompositionProjectionEvaluator.Project(candidates, []));
+        foreach (var prompt in new[] { proposal, review })
+        {
+            using var doc = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{", StringComparison.Ordinal) + 1)..]);
+            var root = doc.RootElement;
+            var strategy = root.GetProperty("investorPolicy");
+            Assert.Equal(policy.DescribeStrategy(), strategy.GetProperty("objective").GetString());
+            Assert.Contains("renda passiva sustentável", prompt);
+            Assert.Contains("crescimento patrimonial", prompt);
+            Assert.Contains("Não deduza preferências", prompt);
+            Assert.Equal(250, strategy.GetProperty("observedPurchases").GetProperty("medianPerActiveMonth").GetDecimal());
+            Assert.False(root.TryGetProperty("portfolioId", out _));
+            Assert.DoesNotContain("overallCoverage", prompt);
+            Assert.DoesNotContain("technical-reference", prompt);
+            var assets = root.GetProperty("eligibleCandidates");
+            Assert.Equal(2, assets.GetArrayLength());
+            Assert.Equal(2, assets[0].GetProperty("recentContributionCount").GetInt32());
+            Assert.Equal("BR", assets[0].GetProperty("geographicExposures")[0].GetProperty("countryCode").GetString());
+            Assert.False(assets[1].TryGetProperty("fundType", out _));
+            Assert.False(assets[1].TryGetProperty("inferredFundType", out _));
+            var classes = (root.TryGetProperty("portfolioState", out var portfolio) ? portfolio : root).GetProperty("classState");
+            Assert.All(classes.EnumerateArray(), row => Assert.Equal(100, row.GetProperty("classBudget").GetDecimal()));
+        }
+        Assert.Null((policy with { Strategy = "unknown" }).DescribeStrategy());
+        Assert.Equal("Receivables", Context(fund with { Sector = "Real Estate Receivables" }).GetProperty("inferredFundType").GetString());
+        Assert.False(Context(stock with { LastContributionAt = at.AddDays(1) }).TryGetProperty("recentContributionCount", out _));
+        Assert.False(Context(stock with { CandidateIntelligence = stock.CandidateIntelligence! with { UncertainRecentPurchases = true } })
+            .TryGetProperty("recentContributionCount", out _));
+    }
+
+    [Fact]
     public void Both_passes_compare_opportunities_before_weights_and_keep_both_classes_without_valuation()
     {
         var stock = Stock(Row("NetIncome", 500)) with { UnitPrice = 10, PositionCost = new(10, 12) };

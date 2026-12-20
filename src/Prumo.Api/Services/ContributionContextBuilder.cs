@@ -35,6 +35,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             {
                 item.AssetId,
                 Amount = item.Quantity * item.UnitPrice,
+                Uncertain = transaction.HasFieldConflict || transaction.OccurredAt > now,
                 transaction.OccurredAt
             }))
             .GroupBy(x => x.AssetId)
@@ -42,6 +43,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             {
                 Amount = decimal.Round(x.Sum(item => item.Amount), 2),
                 Count = x.Count(),
+                Uncertain = x.Any(item => item.Uncertain),
                 LastOccurredAt = x.Max(item => item.OccurredAt)
             });
         var classTotals = portfolio.Positions.Where(x => x.Asset is not null && x.CurrentValue.HasValue)
@@ -194,7 +196,10 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                 CandidateIntelligence = CandidateIntelligenceBuilder.Build(
                     candidate,
                     assetsById[position.AssetId],
-                    eventsByAsset[position.AssetId].ToList(), contexts, now, publicationDates)
+                    eventsByAsset[position.AssetId].ToList(), contexts, now, publicationDates) with
+                {
+                    UncertainRecentPurchases = recentByAsset.GetValueOrDefault(position.AssetId)?.Uncertain == true
+                }
             };
         }).ToArray();
 

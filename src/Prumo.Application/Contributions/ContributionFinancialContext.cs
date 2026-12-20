@@ -258,6 +258,9 @@ public static class ContributionFinancialContext
         var intel = candidate.CandidateIntelligence;
         var rows = intel?.MetricEvidence ?? [];
         var history = intel?.History;
+        var today = DateOnly.FromDateTime(asOf.UtcDateTime);
+        var payments = (intel?.DocumentedPayments ?? history?.Payments() ?? [])
+            .Where(d => !(d.Last > today || d.PriceDate > today)).ToArray();
         var excluded = rows.Where(x => Status(x, intel!, asOf) != "Available").Select(x => x.Metric).ToHashSet();
         var metrics = rows.Select(x =>
         {
@@ -280,8 +283,8 @@ public static class ContributionFinancialContext
                 CandidateIntelligenceDimension.IncomeDistributions }.ToDictionary(d => d.ToString(), d =>
             {
                 var status = MetricApplicabilityResolver.Dimension(d, candidate.AssetType, candidate.FundType, new(rows), asOf).Applicability;
-                if (d == CandidateIntelligenceDimension.IncomeDistributions && history?.Payments().Any() == true)
-                    return history.Payments().Any(d => d.Months == 12 && !d.Extraordinary) ? MetricApplicability.Available : MetricApplicability.Partial;
+                if (d == CandidateIntelligenceDimension.IncomeDistributions && payments.Length > 0)
+                    return payments.Any(d => d.Months == 12 && !d.Extraordinary) ? MetricApplicability.Available : MetricApplicability.Partial;
                 if (d == CandidateIntelligenceDimension.Valuation && history?.Multiples.Count > 0 && status != MetricApplicability.Available)
                     return MetricApplicability.Partial;
                 return status;
@@ -295,13 +298,18 @@ public static class ContributionFinancialContext
         if (sources.Length > 0) context["snapshotSources"] = sources;
         if (history != null)
         {
-            var today = DateOnly.FromDateTime(asOf.UtcDateTime);
-            var trends = history.Trends.Where(x => !excluded.Contains(x.Metric) && x.Date <= today && (x.Direction != 0 || candidate.AssetType == AssetType.Stock))
-                .Select(x => new object?[] { x.Metric, x.PreviousDate, x.Date, x.ChangePercent, x.Direction, x.Period }).ToArray();
+            var qualified = (intel?.QualifiedTrends ?? []).Where(t => rows.Any(r => r.Metric == t.Metric
+                && r.Canonical is { } m && m.ReferencePeriod == t.Date && m.Value == t.Current
+                && m.Unit == t.Unit && m.Currency == t.Currency && m.PeriodType?.ToString() == t.Period));
+            var trends = history.Trends.Concat(qualified)
+                .Where(x => !excluded.Contains(x.Metric) && x.Date <= today && x.PreviousDate < x.Date
+                    && (x.Direction != 0 || candidate.AssetType == AssetType.Stock))
+                .Select(x => new object?[] { x.Metric, x.PreviousDate, x.Date, x.ChangePercent, x.Period,
+                    x.Previous, x.Current, x.Unit, x.Currency }).ToArray();
             var multiples = history.Multiples.Where(x => !excluded.Contains(x.Metric) && (x.Date == null || x.Date <= today)
                 && (x.Metric != "PriceBook" || !excluded.Contains("NAVPerShare")))
                 .Select(x => new { x.Metric, x.Date, x.Value, x.HistoricalMedian, x.HistoricalMonths, x.PeerMedian, x.Peers, x.NavDate }).ToArray();
-            var income = history.Payments().Select(d => candidate.MatchingCloseDate == null && d.Payments == 0
+            var income = payments.Select(d => candidate.MatchingCloseDate == null && d.Payments == 0
                     ? d.WithIndicativePrice(candidate.UnitPrice) : d)
                 .Select(d => d.Payments == 0 ? (object)new { d.Kind, d.Months, d.AnnualPerShare, d.YieldPercent, d.PriceDate, d.ReferencePrice, d.IndicativeYieldPercent }
                     : new { d.Kind, d.Basis, d.Extraordinary, d.Months, d.First, d.Last,
