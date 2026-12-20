@@ -76,7 +76,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             var (proposal, allocations, retryCount) = await ProposeValidatedAllocationAsync(
                                 provider, job.PortfolioId,
                                 guidance.RequestedAmount, workItem.Candidates, investorPolicy, stoppingToken);
-                            var initialProjection = CompositionProjectionEvaluator.Project(workItem.Candidates, allocations);
+                            var initialProjection = CompositionProjectionEvaluator.ProjectForReview(workItem.Candidates, allocations, proposal);
                             AllocationReview? review = null;
                             AllocationReviewResolution reviewResolution;
                             try
@@ -132,13 +132,14 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 }
                             }
                             finalReason = WithWarnings(finalReason, qualityCheck);
-                            var intelligence = eligibleCandidates.Select(x => x.CandidateIntelligence).OfType<CandidateIntelligence>().ToArray();
-                            int EventCount(bool reviewStage) => intelligence.Sum(x => ContributionEventContext.SelectForPrompt(x, contextAsOf, reviewStage).Count);
-                            bool ContextLimited(int count, bool reviewStage) => count < intelligence.Sum(x => x.RecentEvents.Count)
-                                || intelligence.Any(x => ContributionEventContext.AssessmentsForPrompt(x, reviewStage).Count < x.Assessments.Count);
+                            var intelligence = eligibleCandidates.Where(c => c.CandidateIntelligence != null)
+                                .Select(c => (Data: c.CandidateIntelligence!, Compact: ContributionIntelligencePrompt.CompactReviewContext(c, initialProjection))).ToArray();
+                            int EventCount(bool reviewStage) => intelligence.Sum(x => ContributionEventContext.SelectForPrompt(x.Data, contextAsOf, reviewStage && x.Compact).Count);
+                            bool ContextLimited(int count, bool reviewStage) => count < intelligence.Sum(x => x.Data.RecentEvents.Count)
+                                || intelligence.Any(x => ContributionEventContext.AssessmentsForPrompt(x.Data, reviewStage && x.Compact).Count < x.Data.Assessments.Count);
                             var proposalEvents = EventCount(false);
                             var reviewEvents = EventCount(true);
-                            var proposalMetrics = intelligence.Sum(x => x.MetricEvidence.Count);
+                            var proposalMetrics = intelligence.Sum(x => x.Data.MetricEvidence.Count);
                             var reviewMetrics = proposalMetrics;
                             guidance.UpdateIntelligence(finalMetadata.Provider, finalMetadata.Model, proposal.Availability.ToString(), finalReason, JsonSerializer.Serialize(new
                             {

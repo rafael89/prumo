@@ -21,10 +21,19 @@ public sealed record CompositionProjection(
     PortfolioExposureSummary PortfolioAfter,
     CompositionProjectionImpact Impact,
     string ProjectionConfidence,
-    IReadOnlyList<string> ProjectionWarnings);
+    IReadOnlyList<string> ProjectionWarnings)
+{
+    // The trace already stores proposalReason. Carry it only to the review prompt.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? OriginalThesis { get; init; }
+}
 
 public static class CompositionProjectionEvaluator
 {
+    public static CompositionProjection ProjectForReview(IReadOnlyList<ContributionCandidate> candidates,
+        IReadOnlyList<CandidateAllocation> validatedAllocations, AllocationProposal proposal) =>
+        Project(candidates, validatedAllocations) with { OriginalThesis = proposal.Reason };
+
     public static CompositionProjection Project(IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<CandidateAllocation> allocations)
     {
         var byKey = candidates.ToDictionary(candidate => candidate.CandidateKey);

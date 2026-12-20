@@ -178,8 +178,53 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
     private sealed record AllocationReviewPayload(string? Decision, List<AllocationPayload>? Allocations, string? Reason, List<string>? Considerations, AllocationSupport[]? Support);
     private sealed record AllocationPayload(string? CandidateKey, decimal Amount);
     private static readonly object ScenarioSchema = new { type = "object", properties = new { selectedScenarioKey = new { type = "string" }, reason = new { type = "string" }, considerations = new { type = "array", items = new { type = "string" } } }, required = new[] { "selectedScenarioKey", "reason", "considerations" } };
-    private static readonly object AllocationProposalSchema = new { type = "object", properties = new { decisionType = new { type = "string", @enum = new[] { "Allocate", "NoAction" } }, allocations = new { type = "array", items = new { type = "object", properties = new { candidateKey = new { type = "string" }, amount = new { type = "number", minimum = 0 } }, required = new[] { "candidateKey", "amount" } } }, reason = new { type = "string" }, primaryFactors = new { type = "array", items = new { type = "string" } }, confidence = new { type = "string", @enum = new[] { "low", "medium", "high" } } }, required = new[] { "decisionType", "allocations", "reason", "primaryFactors", "confidence" } };
-    private static readonly object AllocationReviewSchema = new { type = "object", properties = new { decision = new { type = "string", @enum = new[] { "Confirm", "Revise", "NoAction" } }, allocations = new { type = "array", items = new { type = "object", properties = new { candidateKey = new { type = "string" }, amount = new { type = "number", minimum = 0 } }, required = new[] { "candidateKey", "amount" } } }, reason = new { type = "string" }, considerations = new { type = "array", items = new { type = "string" } }, support = new { type = "array", items = new { type = "object", properties = new { ticker = new { type = "string" }, metric = new { type = "string" }, value = new { type = "number" } }, required = new[] { "ticker", "metric", "value" } } } }, required = new[] { "decision", "allocations", "reason", "considerations", "support" } };
+    private static readonly object Allocations = new
+    {
+        type = "array",
+        items = new
+        {
+            type = "object",
+            properties = new { candidateKey = new { type = "string" }, amount = new { type = "number", minimum = 0 } },
+            required = new[] { "candidateKey", "amount" }
+        }
+    };
+
+    private static readonly object AllocationProposalSchema = new
+    {
+        type = "object",
+        properties = new
+        {
+            reason = new { type = "string" },
+            decisionType = new { type = "string", @enum = new[] { "Allocate", "NoAction" } },
+            allocations = Allocations,
+            primaryFactors = new { type = "array", items = new { type = "string" } },
+            confidence = new { type = "string", @enum = new[] { "low", "medium", "high" } }
+        },
+        required = new[] { "reason", "decisionType", "allocations", "primaryFactors", "confidence" }
+    };
+
+    private static readonly object AllocationReviewSchema = new
+    {
+        type = "object",
+        properties = new
+        {
+            considerations = new { type = "array", items = new { type = "string" } },
+            reason = new { type = "string" },
+            decision = new { type = "string", @enum = new[] { "Confirm", "Revise", "NoAction" } },
+            allocations = Allocations,
+            support = new
+            {
+                type = "array",
+                items = new
+                {
+                    type = "object",
+                    properties = new { ticker = new { type = "string" }, metric = new { type = "string" }, value = new { type = "number" } },
+                    required = new[] { "ticker", "metric", "value" }
+                }
+            }
+        },
+        required = new[] { "considerations", "reason", "decision", "allocations", "support" }
+    };
     private sealed record Evaluation(string? CandidateKey, Guid? AssetId, int Rank, decimal SuggestedAmount, string? Reason, decimal Confidence, List<Evidence>? EvidenceReferences);
     private sealed record Evidence(string? Type, string? ReferenceId, string? Label, string? Summary);
     private static readonly object Schema = new { type = "object", properties = new { candidateEvaluations = new { type = "array", items = new { type = "object", properties = new { candidateKey = new { type = "string" }, rank = new { type = "integer" }, suggestedAmount = new { type = "number", minimum = 0 }, reason = new { type = "string" }, confidence = new { type = "number", minimum = 0, maximum = 1 }, evidenceReferences = new { type = "array", items = new { type = "object", properties = new { type = "string", referenceId = new { type = "string" }, label = new { type = "string" }, summary = new { type = "string" } }, required = new[] { "type", "referenceId", "label" } } } }, required = new[] { "candidateKey", "rank", "suggestedAmount", "reason", "confidence", "evidenceReferences" } } }, overallReasoning = new { type = "string" }, intelligenceAvailability = new { type = "string", @enum = new[] { "IntelligenceAvailable", "PartialIntelligence", "InsufficientIntelligence" } } }, required = new[] { "candidateEvaluations", "overallReasoning", "intelligenceAvailability" } };

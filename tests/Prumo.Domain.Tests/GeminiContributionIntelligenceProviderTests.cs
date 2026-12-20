@@ -1,4 +1,5 @@
 using Prumo.Application.Contributions;
+using Prumo.Domain.Enums;
 using Prumo.Infrastructure.Ai;
 using Microsoft.Extensions.Options;
 using System.Net;
@@ -201,6 +202,81 @@ public sealed class GeminiContributionIntelligenceProviderTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.EvaluateAsync(Guid.NewGuid(), 100m, Array.Empty<ContributionCandidate>(), cancellation.Token));
 
         Assert.Single(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("Confirm", 0, "AAA3", 100)]
+    [InlineData("Revise", 100, "BBB11", 100)]
+    [InlineData("Revise", 50, "BBB11", 50)]
+    [InlineData("NoAction", 0, null, 0)]
+    [InlineData("Revise", 110, "AAA3", 100)]
+    [InlineData("Revise", 51, "AAA3", 100)]
+    public async Task Thesis_reaches_critical_review_and_only_valid_changes_replace_the_proposal(
+        string decision, int revisedAmount, string? ticker, int expected)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = Guid.NewGuid();
+        var stock = new ContributionCandidate(CandidateIdentity.Known(Guid.NewGuid()), "AAA3", AssetClass.BrazilianStock,
+            200, 20, 20, 30, 100, false, [], AssetType.Stock) { UnitPrice = 10 };
+        var fund = new ContributionCandidate(CandidateIdentity.Known(Guid.NewGuid()), "BBB11", AssetClass.Fii,
+            800, 80, 80, 70, 100, false, [], AssetType.Fii) { UnitPrice = 10 };
+        var monitor = new ContributionAssessmentContext("Low", "Monitor", "None", "Renovação pendente", "Risco de vacância", "Monitorar", .9m, []);
+        fund = fund with { CandidateIntelligence = CandidateIntelligence.Unavailable(fund) with { Assessments = [monitor] } };
+        ContributionCandidate[] candidates = [stock, fund];
+        const string thesis = "Prefiro AAA3 pela evolução operacional, embora a dívida tenha subido.\n" +
+            "BBB11 tem renda mais regular, mas há risco de vacância. Sem vantagem de preço demonstrada.";
+        const string objection = "O crescimento operacional não elimina o risco da dívida.";
+        var final = decision switch
+        {
+            "Confirm" => "Mantenho AAA3 pela evolução operacional apesar da dívida. Sem vantagem de preço demonstrada.",
+            "Revise" => "Prefiro BBB11 pela regularidade da renda, apesar da vacância e do peso da classe.",
+            _ => "Prefiro aguardar evidências sobre dívida e vacância."
+        };
+        var proposalText = JsonSerializer.Serialize(new { reason = thesis, decisionType = "Allocate",
+            allocations = new[] { new { candidateKey = stock.CandidateKey.Value, amount = 100 } },
+            primaryFactors = new[] { "risk" }, confidence = "medium" });
+        var reviewText = JsonSerializer.Serialize(new { considerations = new[] { objection }, reason = final, decision,
+            allocations = new[] { new { candidateKey = fund.CandidateKey.Value, amount = revisedAmount } }.Where(x => x.amount > 0),
+            support = Array.Empty<object>() });
+        using var handler = new SequenceHandler(new(HttpStatusCode.OK, GeminiResponse(proposalText)),
+            new(HttpStatusCode.OK, GeminiResponse(reviewText)));
+        using var http = new HttpClient(handler);
+        var provider = new GeminiContributionIntelligenceProvider(http, Options.Create(new AiProviderOptions
+            { ApiKey = "test", ContributionModel = "test" }), new ImmediateRateLimiter());
+        var proposal = await provider.ProposeAllocationAsync(id, 100, candidates, [], ct: ct);
+        var initial = AllocationProposalValidator.Validate(proposal, 100, candidates);
+        var projection = CompositionProjectionEvaluator.ProjectForReview(candidates, initial, proposal);
+        var review = await provider.ReviewAllocationAsync(id, 100, candidates, [], InvestorPolicy.Current, projection, ct);
+        Assert.Equal(2, handler.Bodies.Count);
+        using var first = JsonDocument.Parse(handler.Bodies[0]);
+        using var second = JsonDocument.Parse(handler.Bodies[1]);
+        static string Prompt(JsonDocument doc) => doc.RootElement.GetProperty("contents")[0].GetProperty("parts")[0].GetProperty("text").GetString()!;
+        static string FirstField(JsonDocument doc) => doc.RootElement.GetProperty("generationConfig").GetProperty("responseJsonSchema")
+            .GetProperty("properties").EnumerateObject().First().Name;
+        Assert.Equal("reason", FirstField(first));
+        Assert.Equal("considerations", FirstField(second));
+        Assert.Contains("tese de investimento", Prompt(first));
+        var prompt = Prompt(second);
+        Assert.Contains("revisor crítico", prompt);
+        using var data = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{", StringComparison.Ordinal) + 1)..]);
+        var root = data.RootElement;
+        Assert.Equal(thesis, root.GetProperty("originalThesis").GetString());
+        Assert.False(JsonSerializer.SerializeToElement(projection).TryGetProperty("OriginalThesis", out _));
+        Assert.Equal(2, root.GetProperty("eligibleCandidates").GetArrayLength());
+        Assert.Contains("Renovação pendente", prompt);
+        Assert.Equal("AAA3", root.GetProperty("proposedAllocation")[0].GetProperty("ticker").GetString());
+        Assert.Equal(projection.Impact.ClassDeviationAfter, root.GetProperty("impact").GetProperty("classDeviationAfter").GetDecimal());
+        Assert.Equal(objection, Assert.Single(review.Considerations));
+        var resolution = AllocationReviewResolver.Resolve(initial, review, 100, candidates);
+        Assert.Equal(revisedAmount is not (110 or 51), resolution.ReviewAccepted);
+        Assert.Equal(expected, resolution.FinalAllocations.Sum(x => x.Amount));
+        if (ticker != null)
+            Assert.Equal(candidates.Single(c => c.Ticker == ticker).CandidateKey, Assert.Single(resolution.FinalAllocations).Key);
+        var accepted = resolution.ReviewAccepted ? review : null;
+        Assert.Equal(expected == 0 ? "Inconclusive" : "Allocation",
+            ContributionFinancialContext.Conclusion(candidates, resolution.FinalAllocations, accepted, DateTimeOffset.UtcNow));
+        Assert.Equal(accepted == null ? thesis.Replace('\n', ' ') : final,
+            ContributionFinancialContext.QualitativeComparison(accepted?.Reason ?? proposal.Reason));
     }
 
     private sealed record Response(HttpStatusCode StatusCode, string Body, bool Timeout = false);
