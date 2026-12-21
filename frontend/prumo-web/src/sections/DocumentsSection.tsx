@@ -164,16 +164,6 @@ export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedD
     setSelectedDocumentId(document.id)
   }
 
-  useEffect(() => {
-    if (!selectedDocument?.id) return
-
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById('document-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    })
-
-    return () => window.cancelAnimationFrame(frame)
-  }, [selectedDocument?.id])
-
   const analysis = useQuery({
     queryKey: ['document-analysis', selectedDocument?.id ?? null, portfolioId],
     queryFn: () => selectedDocument ? getOptionalJson<DocumentAnalysis>(`/api/documents/${selectedDocument.id}/analysis?portfolioId=${portfolioId}`) : Promise.resolve(null),
@@ -209,7 +199,7 @@ export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedD
   if (!portfolioId) return null
 
   return (
-    <div className="grid w-full min-w-0 items-start gap-3 lg:grid-cols-2 *:min-w-0">
+    <div className="grid w-full min-w-0 gap-3 lg:grid-cols-2 *:min-w-0">
       <div id="documentos" className="rounded-[1.75rem] border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center justify-between gap-4">
           <h2 className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700">Documentos</h2>
@@ -242,19 +232,32 @@ export function DocumentsSection({ portfolioId, selectedDocumentId, setSelectedD
         </div>
         {documents.data && <Pagination page={documents.data.page} totalPages={documents.data.totalPages} onPageChange={setDocumentPage} />}
       </div>
-      <section id="document-details" className="scroll-mt-6 rounded-[1.75rem] border border-slate-200 bg-white p-6 shadow-sm">
+      <section id="document-details" className="flex min-h-0 flex-col rounded-[1.75rem] border border-slate-200 bg-white p-6 shadow-sm lg:contain-size">
         {!selectedDocument && <p className="text-sm text-slate-500">Selecione um documento para ver os detalhes.</p>}
-        {selectedDocument && <div className="space-y-6"><div className="border-b border-slate-200 pb-4"><p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">Detalhe do documento</p><h2 className="mt-3 text-3xl font-semibold">{selectedDocument.ticker}</h2><p className="mt-2 text-sm text-slate-500">{selectedDocument.assetName} - {selectedDocument.sourceName}</p><div className="mt-4 grid gap-2 text-sm text-slate-600 md:grid-cols-2"><span>Publicado em {publicationFormat.format(new Date(selectedDocument.publishedAt))}</span><span>Status {statusLabel(selectedDocument)}</span><span>Processado em {formatDate(selectedDocument.processedAt)}</span><a href={officialDocumentUrl(selectedDocument.sourceUrl)} target="_blank" rel="noreferrer" className="text-amber-700 hover:text-amber-800"><FontAwesomeIcon icon={faArrowUpRightFromSquare} className="mr-2" />Exibir documento oficial</a></div></div>
-          <DocumentJobDetails document={selectedDocument} />
-          {selectedDocument.ignoredReason && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-            <p className="font-semibold">Documento ignorado</p>
-            <p className="mt-2 wrap-break-word">{selectedDocument.ignoredReason}</p>
-          </div>}
-          {analysis.isLoading && <LoadingState message="Carregando análise…" className="my-4" />}
-          {analysis.isError && <p className="text-sm text-rose-700">Não foi possível carregar a análise deste documento.</p>}
-          {!selectedDocument.ignoredReason && !analysis.isLoading && !analysis.isError && !analysis.data && <div className="rounded-2xl border border-dashed border-slate-300 bg-stone-50 p-5 text-sm text-slate-600">Nenhuma análise validada foi encontrada para este documento ainda.</div>}
-          {analysis.data && <DocumentAnalysisContent analysis={analysis.data} />}
-        </div>}
+        {selectedDocument && <>
+          <p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">Detalhe do documento</p>
+          <h2 className="mt-3 text-3xl font-semibold">{selectedDocument.ticker}</h2>
+          <div key={selectedDocument.id} className="mt-2 min-h-0 space-y-6 lg:overflow-y-auto lg:pr-1">
+            <div className="border-b border-slate-200 pb-4">
+              <p className="text-sm text-slate-500">{selectedDocument.assetName} - {selectedDocument.sourceName}</p>
+              <div className="mt-4 grid gap-2 text-sm text-slate-600 md:grid-cols-2">
+                <span>Publicado em {publicationFormat.format(new Date(selectedDocument.publishedAt))}</span>
+                <span>Status {statusLabel(selectedDocument)}</span>
+                <span>Processado em {formatDate(selectedDocument.processedAt)}</span>
+                <a href={officialDocumentUrl(selectedDocument.sourceUrl)} target="_blank" rel="noreferrer" className="text-amber-700 hover:text-amber-800"><FontAwesomeIcon icon={faArrowUpRightFromSquare} className="mr-2" />Exibir documento oficial</a>
+              </div>
+            </div>
+            <DocumentJobDetails document={selectedDocument} />
+            {selectedDocument.ignoredReason && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-semibold">Documento ignorado</p>
+              <p className="mt-2 wrap-break-word">{selectedDocument.ignoredReason}</p>
+            </div>}
+            {analysis.isLoading && <LoadingState message="Carregando análise…" className="my-4" />}
+            {analysis.isError && <p className="text-sm text-rose-700">Não foi possível carregar a análise deste documento.</p>}
+            {!selectedDocument.ignoredReason && !analysis.isLoading && !analysis.isError && !analysis.data && <div className="rounded-2xl border border-dashed border-slate-300 bg-stone-50 p-5 text-sm text-slate-600">Nenhuma análise validada foi encontrada para este documento ainda.</div>}
+            {analysis.data && <DocumentAnalysisContent analysis={analysis.data} />}
+          </div>
+        </>}
       </section>
     </div>
   )
