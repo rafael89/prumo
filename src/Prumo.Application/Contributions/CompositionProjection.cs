@@ -95,6 +95,7 @@ public sealed record AllocationReview(
     ContributionIntelligenceMetadata Metadata)
 {
     public IReadOnlyList<AllocationSupport> Support { get; init; } = [];
+    public bool? PreserveCapital { get; init; }
 }
 
 public sealed record AllocationReviewResolution(

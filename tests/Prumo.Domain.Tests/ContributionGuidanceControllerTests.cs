@@ -647,14 +647,17 @@ public sealed class ContributionGuidanceControllerTests
         var ct = TestContext.Current.CancellationToken;
         var (portfolio, targets) = await SeedPortfolioAsync(db);
         var guidance = AddCompletedGuidance(db, portfolio, targets, "R4-9.2");
-        const string thesis = "A renda favorece a escolha.\n\nO risco é a vacância.";
+        const string thesis = "Prefiro aguardar.\n\n## Riscos\nA dívida subiu.\n\nSem vantagem de preço demonstrada.";
         const string impact = "O peso da classe passaria de 40% para 41%.";
         guidance.UpdateIntelligence("AI", "test", "IntelligenceAvailable", thesis,
-            JsonSerializer.Serialize(new { selectionMode = "ai-constrained-allocation", portfolioImpact = new[] { impact } }));
+            JsonSerializer.Serialize(new { selectionMode = "ai-constrained-allocation", balanceReason = "NoAction", portfolioImpact = new[] { impact } }));
         await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
         var response = Assert.IsType<OkObjectResult>((await CreateController(db).Get(portfolio.Id, guidance.Id, ct)).Result);
         var json = JsonSerializer.SerializeToElement(response.Value, JsonSerializerOptions.Web);
         Assert.Equal(thesis, Assert.Single(json.GetProperty("reasons").EnumerateArray()).GetString());
+        Assert.Equal(thesis, json.GetProperty("reasoning").GetString());
+        Assert.Equal("NoAction", json.GetProperty("analysis").GetProperty("balanceReason").GetString());
         Assert.Equal(impact, Assert.Single(json.GetProperty("portfolioImpact").EnumerateArray()).GetString());
     }
 

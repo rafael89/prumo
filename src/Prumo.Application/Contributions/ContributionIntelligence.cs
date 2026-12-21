@@ -312,7 +312,10 @@ public sealed record AllocationProposal(
     IReadOnlyList<string> PrimaryFactors,
     string Confidence,
     ContributionIntelligenceAvailability Availability,
-    ContributionIntelligenceMetadata Metadata);
+    ContributionIntelligenceMetadata Metadata)
+{
+    public bool? PreserveCapital { get; init; }
+}
 
 public static class AllocationProposalValidator
 {

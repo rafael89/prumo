@@ -223,19 +223,21 @@ public sealed class GeminiContributionIntelligenceProviderTests
         var monitor = new ContributionAssessmentContext("Low", "Monitor", "None", "Renovação pendente", "Risco de vacância", "Monitorar", .9m, []);
         fund = fund with { CandidateIntelligence = CandidateIntelligence.Unavailable(fund) with { Assessments = [monitor] } };
         ContributionCandidate[] candidates = [stock, fund];
-        const string thesis = "Prefiro AAA3 pela evolução operacional, embora a dívida tenha subido.\n" +
+        const string thesis = "Prefiro AAA3 pela evolução operacional, embora a dívida tenha subido.\n\n" +
             "BBB11 tem renda mais regular, mas há risco de vacância. Sem vantagem de preço demonstrada.";
         const string objection = "O crescimento operacional não elimina o risco da dívida.";
         var final = decision switch
         {
-            "Confirm" => "Mantenho AAA3 pela evolução operacional apesar da dívida. Sem vantagem de preço demonstrada.",
+            "Confirm" => "Mantenho AAA3 pela evolução operacional.\n\n## Riscos\nA dívida subiu.\n\nSem vantagem de preço demonstrada.",
+            "Revise" when revisedAmount == 50 => "Prefiro BBB11 pela regularidade da renda. Manteria parte em reserva pelo risco de vacância.",
             "Revise" => "Prefiro BBB11 pela regularidade da renda, apesar da vacância e do peso da classe.",
-            _ => "Prefiro aguardar evidências sobre dívida e vacância."
+            _ => "Prefiro aguardar.\n\n## Riscos\nA dívida subiu.\n\nSem vantagem de preço demonstrada."
         };
-        var proposalText = JsonSerializer.Serialize(new { reason = thesis, decisionType = "Allocate",
+        var proposalText = JsonSerializer.Serialize(new { reason = thesis.Split("\n\n"), decisionType = "Allocate",
             allocations = new[] { new { candidateKey = stock.CandidateKey.Value, amount = 100 } },
             primaryFactors = new[] { "risk" }, confidence = "medium" });
-        var reviewText = JsonSerializer.Serialize(new { considerations = new[] { objection }, reason = final, decision,
+        var reviewText = JsonSerializer.Serialize(new { considerations = new[] { objection }, reason = final.Split("\n\n"), decision,
+            preserveCapital = revisedAmount == 50,
             allocations = new[] { new { candidateKey = fund.CandidateKey.Value, amount = revisedAmount } }.Where(x => x.amount > 0),
             support = Array.Empty<object>() });
         using var handler = new SequenceHandler(new(HttpStatusCode.OK, GeminiResponse(proposalText)),
@@ -258,8 +260,14 @@ public sealed class GeminiContributionIntelligenceProviderTests
         Assert.Contains("tese de investimento", Prompt(first));
         var prompt = Prompt(second);
         Assert.Contains("revisor crítico", prompt);
-        Assert.Contains("150 a 250 palavras como referência flexível", prompt);
-        Assert.Contains(@"parágrafos curtos separados por uma linha em branco (\n\n no valor JSON)", prompt);
+        foreach (var request in new[] { first, second })
+        {
+            var fields = request.RootElement.GetProperty("generationConfig").GetProperty("responseJsonSchema").GetProperty("properties");
+            Assert.Equal("array", fields.GetProperty("reason").GetProperty("type").GetString());
+            Assert.Equal("string", fields.GetProperty("reason").GetProperty("items").GetProperty("type").GetString());
+            Assert.Equal("boolean", fields.GetProperty("preserveCapital").GetProperty("type").GetString());
+        }
+        Assert.Equal(final, review.Reason);
         using var data = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{", StringComparison.Ordinal) + 1)..]);
         var root = data.RootElement;
         Assert.Equal(thesis, root.GetProperty("originalThesis").GetString());
@@ -270,6 +278,8 @@ public sealed class GeminiContributionIntelligenceProviderTests
         Assert.Equal(projection.Impact.ClassDeviationAfter, root.GetProperty("impact").GetProperty("classDeviationAfter").GetDecimal());
         Assert.Equal(objection, Assert.Single(review.Considerations));
         var resolution = AllocationReviewResolver.Resolve(initial, review, 100, candidates);
+        Assert.Equal(expected switch { 50 => "StrategicReserve", 0 => "NoAction", _ => null },
+            ContributionFinancialContext.BalanceReason(100, candidates, proposal, review, resolution));
         Assert.Equal(revisedAmount is not (110 or 51), resolution.ReviewAccepted);
         Assert.Equal(expected, resolution.FinalAllocations.Sum(x => x.Amount));
         if (ticker != null)

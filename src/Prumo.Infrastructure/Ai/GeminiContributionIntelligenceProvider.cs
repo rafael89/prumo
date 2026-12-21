@@ -86,9 +86,10 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
         var payload = JsonSerializer.Deserialize<AllocationProposalPayload>(text, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidOperationException("Resposta Gemini inválida.");
         return new(payload.DecisionType ?? string.Empty,
             payload.Allocations?.Select(x => new AllocationProposalAllocation(new CandidateKey(x.CandidateKey ?? string.Empty), x.Amount)).ToArray() ?? Array.Empty<AllocationProposalAllocation>(),
-            payload.Reason ?? string.Empty, payload.PrimaryFactors?.ToArray() ?? Array.Empty<string>(), payload.Confidence ?? "low",
+            InvestorText(payload.Reason), payload.PrimaryFactors?.ToArray() ?? Array.Empty<string>(), payload.Confidence ?? "low",
             ContributionIntelligenceAvailability.IntelligenceAvailable,
-            CreateMetadata("R5-ai-allocation-v2", "contribution-allocation", ContributionIntelligencePrompt.AllocationVersion, response.Model));
+            CreateMetadata("R5-ai-allocation-v2", "contribution-allocation", ContributionIntelligencePrompt.AllocationVersion, response.Model))
+            { PreserveCapital = payload.PreserveCapital };
     }
 
     public async Task<AllocationReview> ReviewAllocationAsync(Guid portfolioId, decimal contributionAmount, IReadOnlyList<ContributionCandidate> candidates, IReadOnlyList<ContributionScenarioOption> deterministicReferences, InvestorPolicy investorPolicy, CompositionProjection projection, CancellationToken ct = default)
@@ -104,10 +105,11 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
         var payload = JsonSerializer.Deserialize<AllocationReviewPayload>(text, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidOperationException("Resposta Gemini inválida.");
         return new(payload.Decision ?? string.Empty,
             payload.Allocations?.Select(item => new AllocationProposalAllocation(new CandidateKey(item.CandidateKey ?? string.Empty), item.Amount)).ToArray() ?? Array.Empty<AllocationProposalAllocation>(),
-            payload.Reason ?? string.Empty,
+            InvestorText(payload.Reason),
             payload.Considerations?.ToArray() ?? Array.Empty<string>(),
             ContributionIntelligenceAvailability.IntelligenceAvailable,
-            CreateMetadata("R5-ai-allocation-v2", "contribution-composition-review", ContributionIntelligencePrompt.AllocationReviewVersion, response.Model)) { Support = payload.Support ?? [] };
+            CreateMetadata("R5-ai-allocation-v2", "contribution-composition-review", ContributionIntelligencePrompt.AllocationReviewVersion, response.Model))
+            { Support = payload.Support ?? [], PreserveCapital = payload.PreserveCapital };
     }
 
     private async Task<GeminiResponse> SendAsync(object body, int estimatedTokens, CancellationToken ct)
@@ -174,8 +176,29 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
 
     private sealed record Payload(List<Evaluation>? CandidateEvaluations, string? OverallReasoning, string? IntelligenceAvailability);
     private sealed record ScenarioPayload(string? SelectedScenarioKey, string? Reason, List<string>? Considerations);
-    private sealed record AllocationProposalPayload(string? DecisionType, List<AllocationPayload>? Allocations, string? Reason, List<string>? PrimaryFactors, string? Confidence);
-    private sealed record AllocationReviewPayload(string? Decision, List<AllocationPayload>? Allocations, string? Reason, List<string>? Considerations, AllocationSupport[]? Support);
+    private sealed record AllocationProposalPayload(string? DecisionType, List<AllocationPayload>? Allocations, JsonElement Reason, List<string>? PrimaryFactors, string? Confidence, bool? PreserveCapital);
+    private sealed record AllocationReviewPayload(string? Decision, List<AllocationPayload>? Allocations, JsonElement Reason, List<string>? Considerations, AllocationSupport[]? Support, bool? PreserveCapital);
+
+    // Only the Gemini transport separates paragraphs. Keep the public thesis a single string.
+    private static string InvestorText(JsonElement reason) => reason.ValueKind switch
+    {
+        JsonValueKind.Array => string.Join("\n\n", reason.EnumerateArray()
+            .Select(p => p.GetString()?.Trim()).Where(p => !string.IsNullOrEmpty(p))),
+        JsonValueKind.String => reason.GetString()!,
+        JsonValueKind.Undefined or JsonValueKind.Null => string.Empty,
+        _ => throw new JsonException("Formato inválido para a conclusão.")
+    };
+
+    private static readonly object InvestorParagraphs = new
+    {
+        type = "array", items = new { type = "string" },
+        description = "Cada item é um parágrafo curto. Separe a decisão, os argumentos e as ressalvas quando houver mais de uma ideia."
+    };
+    private static readonly object PreserveCapital = new
+    {
+        type = "boolean",
+        description = "Indique true apenas se recomendar expressamente em reason reservar parte do aporte por motivo estratégico. Sobras de unidades inteiras e limites financeiros não são reservas estratégicas."
+    };
     private sealed record AllocationPayload(string? CandidateKey, decimal Amount);
     private static readonly object ScenarioSchema = new { type = "object", properties = new { selectedScenarioKey = new { type = "string" }, reason = new { type = "string" }, considerations = new { type = "array", items = new { type = "string" } } }, required = new[] { "selectedScenarioKey", "reason", "considerations" } };
     private static readonly object Allocations = new
@@ -194,9 +217,10 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
         type = "object",
         properties = new
         {
-            reason = new { type = "string" },
+            reason = InvestorParagraphs,
             decisionType = new { type = "string", @enum = new[] { "Allocate", "NoAction" } },
             allocations = Allocations,
+            preserveCapital = PreserveCapital,
             primaryFactors = new { type = "array", items = new { type = "string" } },
             confidence = new { type = "string", @enum = new[] { "low", "medium", "high" } }
         },
@@ -209,9 +233,10 @@ public sealed class GeminiContributionIntelligenceProvider : IContributionIntell
         properties = new
         {
             considerations = new { type = "array", items = new { type = "string" } },
-            reason = new { type = "string" },
+            reason = InvestorParagraphs,
             decision = new { type = "string", @enum = new[] { "Confirm", "Revise", "NoAction" } },
             allocations = Allocations,
+            preserveCapital = PreserveCapital,
             support = new
             {
                 type = "array",

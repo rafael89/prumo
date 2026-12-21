@@ -152,11 +152,41 @@ public static class ContributionFinancialContext
     public static string QualitativeComparison(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
-        var sentences = Regex.Split(text.Trim(), @"(?<=[.!?])(?=\s+)");
-        return string.Concat(sentences
-            .Select(sentence => Regex.Replace(sentence,
-                @"(?i)\bsem resultado recorrente\b(?! (?:informado|confirmado|documentado))", "sem resultado recorrente documentado"))
-            .Where(sentence => !HasUnsupportedClaim(sentence.TrimStart()))).Trim();
+        // A rejected sentence must not take a paragraph break or an adjacent caveat with it.
+        var normalized = Regex.Replace(text.Trim(),
+            @"(?i)\bsem resultado recorrente\b(?! (?:informado|confirmado|documentado))", "sem resultado recorrente documentado");
+        var lines = normalized.ReplaceLineEndings("\n").Split('\n').Select(line =>
+            string.Concat(Regex.Split(line, @"(?<=[.!?])(?=\s+)")
+                .Where(sentence => !HasUnsupportedClaim(sentence.TrimStart()))).Trim());
+        return Regex.Replace(string.Join("\n", lines).Trim(), @"\n{3,}", "\n\n");
+    }
+
+    // Only describe the validated composition. Never redistribute its remaining cash.
+    public static string? BalanceReason(decimal budget, IReadOnlyList<ContributionCandidate> candidates,
+        AllocationProposal proposal, AllocationReview? review, AllocationReviewResolution resolution)
+    {
+        var allocations = resolution.FinalAllocations;
+        var balance = budget - allocations.Sum(a => a.Amount);
+        if (balance <= 0) return null;
+        if (allocations.Count == 0)
+        {
+            var eligible = candidates.Where(c => c.EligibleForContribution).ToArray();
+            return eligible.Length > 0 && eligible.All(c => c.MinimumAllocation(budget) > Math.Min(budget, c.ClassBudget))
+                ? "FinancialConstraint" : "NoAction";
+        }
+
+        var reserve = resolution.ReviewAccepted ? review?.PreserveCapital : proposal.PreserveCapital;
+        if (resolution.Outcome == "confirm") reserve ??= proposal.PreserveCapital;
+        if (reserve == true) return "StrategicReserve";
+
+        var amounts = allocations.ToDictionary(a => a.Key, a => a.Amount);
+        var selected = candidates.Where(c => amounts.ContainsKey(c.CandidateKey)).ToArray();
+        if (selected.Length != allocations.Count || selected.Any(c => c.UnitPrice is not > 0)) return null;
+        var affordable = selected.Where(c => c.UnitPrice <= balance).ToArray();
+        if (affordable.Length == 0) return "WholeUnits";
+        var spent = selected.GroupBy(c => c.AssetClass).ToDictionary(g => g.Key,
+            g => g.Sum(c => amounts[c.CandidateKey]));
+        return affordable.All(c => spent[c.AssetClass] + c.UnitPrice > c.ClassBudget) ? "FinancialConstraint" : null;
     }
 
     // A confidence label alone cannot establish a financial opportunity.

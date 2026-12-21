@@ -17,7 +17,7 @@ const incomeKinds: Record<string, string> = { Income: 'Rendimentos', Dividend: '
 const incomeBases: Record<string, string> = { Gross: 'bruto', Net: 'líquido', EstimatedNet: 'líquido estimado' }
 type Allocation = { historicalIncome?: IncomeImpact[] | null; unitPrice?: number | null; limitations?: string[]; priceComparison?: PriceComparison | null; assetId?: string | null; origin?: string; candidateKey?: string | null; ticker: string; assetClass: number; amount: number; reason: string; executed?: boolean }
 type AvoidedCandidate = { priceComparison?: PriceComparison | null; assetId: string; ticker: string; assetClass: number; reason: string }
-type AnalysisTrace = { conclusion?: string; reviewConsiderations?: string[]; evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
+type AnalysisTrace = { conclusion?: string; balanceReason?: string | null; reviewConsiderations?: string[]; evaluatedCompositions?: number; reviewQualityCheck?: { accepted: boolean; explanation: string } | null; usedFallback?: boolean; generatedAt?: string; engineVersion?: string; decisionEngineVersion?: string; baselineEngineVersion?: string; provider?: string; model?: string; policyVersion?: string; assessmentVersions?: string[]; evidenceCount?: number; candidateIntelligenceCandidateCount?: number; candidateIntelligenceEvidenceReferenceCount?: number; candidateIntelligenceAssessmentCount?: number; candidateIntelligenceDocumentEvidenceCount?: number; candidateIntelligencePayloadLimited?: boolean; candidatePayloadOriginalChars?: number; candidatePayloadProjectedChars?: number; candidatePayloadPersistedChars?: number; candidatePayloadReductionPercent?: number; storagePayloadChars?: number; proposalContextChars?: number; reviewContextChars?: number; proposalEventCount?: number; reviewEventCount?: number; storagePayloadLimited?: boolean; proposalContextLimited?: boolean; reviewContextLimited?: boolean; workerVersion?: string; workerBuild?: string; executionPath?: string; proposalPromptChars?: number; reviewPromptChars?: number; criteriaJson?: string; fallbackReason?: string | null; selectionMode?: string | null; allocationMode?: string | null; selectedScenarioKey?: string | null; primaryFactors?: string[]; confidence?: string | null; retryCount?: number }
 type ClassAllocation = { assetClass: number; amount: number; reason: string }
 type DecisionNeed = { type: string; dimension: string; key?: string | null; severity: number; confidence: string; coverage: string; reasons: string[] }
 type Decision = { decisionType: 'ReinforceExisting' | 'AddNewAsset' | 'SplitContribution' | 'NoAction'; primaryNeed?: { assetClass: string; gapPercentagePoints: number } | null; recommendedScenario?: { deviationBefore: number; deviationAfter: number; allocations?: { assetId: string }[] } | null; decisionEvidence?: { primaryNeed: string; decisiveFactor: string; concentrationEffect: string; qualityContext: string; valuationContext: string } | null; secondaryNeeds?: DecisionNeed[]; missingData: string[]; reasons: string[] }
@@ -117,7 +117,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
   const current = activeGuidance?.jobStatus === 'Completed' ? activeGuidance : polling.data ?? activeGuidance
   const pending = generate.isPending || Boolean(current?.jobStatus && !['Completed', 'Failed'].includes(current.jobStatus))
   const completed = current?.jobStatus === 'Completed' ? current : null
-  const { isFallback, isAiAssisted, contextMessage } = describeContributionAnalysis(completed, privacyHidden)
+  const { isFallback, contextMessage, balanceMessage } = describeContributionAnalysis(completed, privacyHidden)
   const confidence = ({ high: 'alta', medium: 'moderada', low: 'baixa' } as Record<string, string>)[completed?.analysis?.confidence?.toLowerCase() ?? '']
   const failed = current?.jobStatus === 'Failed'
 
@@ -183,7 +183,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
             </p>}
             {(isFallback || completed.analysis?.selectionMode === 'single-safe-scenario') && <p className="mb-3 text-sm leading-6 text-slate-600">{displayReason(contextMessage)}</p>}
             <ContributionContext paragraphs={paragraphs} />
-            {!hasAllocation && isAiAssisted && !isFallback && <p className="mt-3 text-sm text-slate-600">{contextMessage}</p>}
+            {!hasAllocation && balanceMessage && <p className="mt-3 text-sm text-slate-600">{balanceMessage}</p>}
           </article>
           {hasNotes && <aside className="min-w-0 space-y-5 border-t border-slate-200 pt-5 text-sm leading-6 text-slate-700 wrap-anywhere lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
             {limitations.length > 0 && <section>
@@ -232,7 +232,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
             {completed.unallocatedAmount > 0 && <p className="mt-4 flex justify-between border-t border-slate-100 pt-3 text-sm text-slate-600">
               <span>Saldo disponível</span><strong>{money(completed.unallocatedAmount, privacyHidden)}</strong>
             </p>}
-            {completed.unallocatedAmount > 0 && isAiAssisted && !isFallback && <p className="mt-1 text-xs leading-5 text-slate-500">{contextMessage}</p>}
+            {balanceMessage && <p className="mt-1 text-xs leading-5 text-slate-500">{balanceMessage}</p>}
             <PortfolioImpact decision={completed.decision} impact={completed.portfolioImpact?.map(displayReason)} />
             {completed.allocations.length > 0 && <div className="mt-5 border-t border-slate-100 pt-4">
               <h3 className="text-sm font-semibold text-slate-900">Registro do aporte</h3>

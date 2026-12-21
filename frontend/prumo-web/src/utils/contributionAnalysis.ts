@@ -1,4 +1,5 @@
 type Analysis = {
+  balanceReason?: string | null
   usedFallback?: boolean
   executionPath?: string
   provider?: string
@@ -17,18 +18,29 @@ type Guidance = {
   requestedAmount: number
 }
 
-function partialMessage(guidance: Guidance, privacyHidden: boolean) {
-  const [asset] = guidance.allocations
+function describeBalance(guidance: Guidance, privacyHidden: boolean) {
+  const reason = guidance.analysis?.balanceReason
   const balance = guidance.unallocatedAmount
-  if (guidance.allocations.length !== 1 || guidance.classAllocations?.length || !asset?.ticker ||
-      !asset.unitPrice || !balance || balance <= 0 || balance >= asset.unitPrice) {
-    return 'A proposta prevê uma distribuição parcial. O saldo ficou disponível para um próximo aporte.'
-  }
+  if (!balance || balance <= 0) return null
+  if (reason === 'FinancialConstraint') return guidance.allocatedAmount > 0
+    ? 'Os limites financeiros impedem aumentar as compras propostas com esse saldo.'
+    : 'O saldo não cobre a compra mínima de nenhum ativo elegível dentro dos limites da simulação.'
+  if (!guidance.allocations.length && !guidance.classAllocations?.length)
+    return reason === 'NoAction' ? 'A recomendação é aguardar e manter o valor disponível.' : 'O valor permanece disponível para um próximo aporte.'
+  if (reason === 'StrategicReserve') return 'A análise recomenda manter parte do aporte em reserva.'
+
+  // Older simulations have no balance reason. Explain only what their saved prices prove.
+  const wholeUnits = reason === 'WholeUnits' || (!reason &&
+    guidance.allocations.every(asset => asset.unitPrice != null && asset.unitPrice > balance))
+  if (!wholeUnits || guidance.classAllocations?.length || !guidance.allocations.length)
+    return 'O saldo permanece disponível.'
+  const [asset] = guidance.allocations
+  const selection = guidance.allocations.length === 1 && asset.ticker ? asset.ticker : 'qualquer um dos ativos selecionados'
   const percent = (guidance.allocatedAmount / guidance.requestedAmount).toLocaleString('pt-BR', {
     style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2,
   })
   const remaining = privacyHidden ? 'O saldo' : 'O saldo de ' + balance.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
-  return `A proposta utiliza ${percent} do aporte. ${remaining} é insuficiente para comprar mais uma unidade de ${asset.ticker} pelo preço da simulação.`
+  return `A proposta utiliza ${percent} do aporte. ${remaining} é insuficiente para comprar mais uma unidade de ${selection} na simulação.`
 }
 
 export function describeContributionAnalysis(guidance: Guidance | null, privacyHidden = false) {
@@ -47,12 +59,9 @@ export function describeContributionAnalysis(guidance: Guidance | null, privacyH
     contextMessage = 'Foi usado um modelo alternativo de IA para calcular ou revisar a distribuição, dentro dos limites validados pelo Prumo.'
   } else if (trace?.selectionMode === 'single-safe-scenario') {
     contextMessage = 'Havia apenas um cenário seguro pré-validado; ele foi aplicado diretamente pelo motor de regras.'
-  } else if (isAiAssisted && guidance) {
-    contextMessage = guidance.allocations.length === 0 && !guidance.classAllocations?.length
-      ? 'O valor permanece disponível para um próximo aporte.'
-      : guidance.allocatedAmount > 0 && guidance.allocatedAmount < guidance.requestedAmount
-        ? partialMessage(guidance, privacyHidden)
-        : 'A IA construiu esta distribuição dentro do universo elegível e dos limites validados pelo Prumo.'
+  } else if (isAiAssisted) {
+    contextMessage = 'A IA construiu esta distribuição dentro do universo elegível e dos limites validados pelo Prumo.'
   }
-  return { isFallback, isAiAssisted, contextMessage }
+  const balanceMessage = isAiAssisted && guidance ? describeBalance(guidance, privacyHidden) : null
+  return { isFallback, isAiAssisted, contextMessage, balanceMessage }
 }

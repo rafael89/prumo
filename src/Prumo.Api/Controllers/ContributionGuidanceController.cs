@@ -275,6 +275,7 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
             analysis = new
             {
                 conclusion = conclusion ?? (allocated > 0 ? "Allocation" : "Inconclusive"),
+                balanceReason = aiGeneratedAllocation ? ExtractMetadataString(item.MetadataJson, "balanceReason") : null,
                 generatedAt = item.GeneratedAt,
                 engineVersion = item.EngineVersion,
                 optimizerVersion = ExtractMetadataString(item.MetadataJson, "optimizerVersion"),

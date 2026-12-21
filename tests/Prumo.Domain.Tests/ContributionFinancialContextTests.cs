@@ -224,6 +224,65 @@ public sealed class ContributionFinancialContextTests
     }
 
     [Fact]
+    public void Filtering_an_unsupported_claim_keeps_paragraphs_headings_and_financial_caveats()
+    {
+        const string start = "Prefiro TEST3 pela evolução do lucro.";
+        const string risk = "## Riscos\nO histórico parcial não garante renda futura.";
+        const string caveat = "Não há vantagem de preço demonstrada.";
+        Assert.Equal($"{start}\n\n{risk}\n\n{caveat}", ContributionFinancialContext.QualitativeComparison(
+            $"{start}\n\n{risk}\n\nEstá barato. {caveat}"));
+        Assert.Equal($"{start}\n\n{risk}", ContributionFinancialContext.QualitativeComparison(
+            $"{start}\n\nEstá barato.\n{risk}"));
+    }
+
+    [Fact]
+    public void Balance_below_every_selected_unit_does_not_change_the_validated_purchases()
+    {
+        var first = Stock() with { Ticker = "AAA3", UnitPrice = 25m, ClassBudget = 4400m };
+        var second = Stock() with { Ticker = "BBB3", UnitPrice = 40.23m, ClassBudget = 4400m };
+        ContributionCandidate[] candidates = [first, second];
+        var proposal = new AllocationProposal("Allocate", [new(first.CandidateKey, 1450m), new(second.CandidateKey, 2936.79m)],
+            "Reforçar AAA3 e BBB3.", ["income"], "medium", ContributionIntelligenceAvailability.IntelligenceAvailable,
+            new("test", "test", "test", "test", "test", DateTimeOffset.UtcNow));
+        var valid = AllocationProposalValidator.Validate(proposal, 4400m, candidates);
+        var review = new AllocationReview("Confirm", [], proposal.Reason, [], proposal.Availability, proposal.Metadata);
+        var result = AllocationReviewResolver.Resolve(valid, review, 4400m, candidates);
+        Assert.Equal("WholeUnits", ContributionFinancialContext.BalanceReason(4400m, candidates, proposal, review, result));
+        Assert.Equal(13.21m, 4400m - result.FinalAllocations.Sum(a => a.Amount));
+        Assert.Equal([1450m, 2936.79m], result.FinalAllocations.Select(a => a.Amount));
+    }
+
+    [Fact]
+    public void Balance_uses_the_accepted_intent_and_the_actual_purchase_limits()
+    {
+        var stock = Stock() with { UnitPrice = 20 };
+        var metadata = new ContributionIntelligenceMetadata("test", "test", "test", "test", "test", DateTimeOffset.UtcNow);
+        var proposal = new AllocationProposal("Allocate", [new(stock.CandidateKey, 60)], "Reservar parte do aporte.",
+            ["risk"], "medium", ContributionIntelligenceAvailability.IntelligenceAvailable, metadata) { PreserveCapital = true };
+        var confirm = new AllocationReview("Confirm", [], proposal.Reason, [], proposal.Availability, metadata);
+        string? Reason(ContributionCandidate asset, AllocationProposal initial, AllocationReview review)
+        {
+            var valid = AllocationProposalValidator.Validate(initial, 100, [asset]);
+            var result = AllocationReviewResolver.Resolve(valid, review, 100, [asset]);
+            return ContributionFinancialContext.BalanceReason(100, [asset], initial, review, result);
+        }
+
+        Assert.Equal("StrategicReserve", Reason(stock, proposal, confirm));
+        var revise = confirm with { Decision = "Revise", Allocations = [new(stock.CandidateKey, 80)], Reason = "Reforçar TEST3." };
+        Assert.Null(Reason(stock, proposal, revise));
+        Assert.Equal("StrategicReserve", Reason(stock, proposal, revise with { Allocations = [new(stock.CandidateKey, 81)] }));
+        var ordinary = proposal with { PreserveCapital = null, Reason = "Reforçar TEST3." };
+        Assert.Null(Reason(stock, ordinary, confirm with { Reason = ordinary.Reason }));
+        Assert.Equal("FinancialConstraint", Reason(stock with { ClassBudget = 70 }, ordinary, confirm));
+        Assert.Equal("NoAction", Reason(stock, proposal, confirm with { Decision = "NoAction" }));
+        var wait = ordinary with { DecisionType = "NoAction", Allocations = [] };
+        Assert.Equal("FinancialConstraint", Reason(stock with { UnitPrice = 60 }, wait, confirm));
+        Assert.Equal("WholeUnits", Reason(stock with { UnitPrice = 30 }, ordinary,
+            revise with { Allocations = [new(stock.CandidateKey, 90)] }));
+        Assert.Null(Reason(stock with { UnitPrice = null }, ordinary, confirm));
+    }
+
+    [Fact]
     public void Both_passes_share_strategy_and_observed_purchases_without_technical_or_inferred_preferences()
     {
         var id = Guid.NewGuid();
@@ -289,6 +348,12 @@ public sealed class ContributionFinancialContextTests
             var risks = prompt.IndexOf("Confronte cada atrativo", StringComparison.Ordinal);
             Assert.True(merits >= 0 && merits < risks && risks < prompt.IndexOf("Só depois avalie o aporte", StringComparison.Ordinal));
             Assert.Contains("Clareza documental não prova superioridade econômica", prompt);
+            Assert.Contains("mesmo peso a evidências e limitações equivalentes", prompt);
+            Assert.Contains("apenas indicadores pertinentes à atividade", prompt);
+            Assert.Contains("Em qualquer classe, sem valuation comparável", prompt);
+            Assert.Contains("sobrepeso como risco de concentração", prompt);
+            Assert.Contains("Abra com a decisão", prompt);
+            Assert.Contains("parágrafos curtos", prompt);
             Assert.Contains("Preserve evidências independentes", prompt);
             Assert.Contains("Só depois avalie o aporte", prompt);
             Assert.Contains("preferência qualitativa", prompt);
@@ -306,6 +371,7 @@ public sealed class ContributionFinancialContextTests
         Assert.Contains("mérito da alternativa", proposal);
         Assert.Contains("melhor argumento econômico", review);
         Assert.Contains("principal fragilidade", review);
+        Assert.Contains("Corrija assimetrias materiais", review);
         Assert.Contains("substituição integral por outra classe", review);
     }
 }

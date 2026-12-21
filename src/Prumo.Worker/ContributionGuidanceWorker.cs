@@ -136,7 +136,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             }
                             var persisted = ToPersistedAllocations(guidance.Id, finalAllocations, workItem.Candidates, proposal.Confidence).ToArray();
                             if (ProjectedPortfolioReason(persisted, workItem) is { } projection) portfolioImpact.Add(projection);
-                            finalReason = WithWarnings(finalReason, qualityCheck);
+                            finalReason = WithWarnings(finalReason, qualityCheck, "\n\n");
                             var intelligence = eligibleCandidates.Where(c => c.CandidateIntelligence != null)
                                 .Select(c => (Data: c.CandidateIntelligence!, Compact: ContributionIntelligencePrompt.CompactReviewContext(c, initialProjection))).ToArray();
                             int EventCount(bool reviewStage) => intelligence.Sum(x => ContributionEventContext.SelectForPrompt(x.Data, contextAsOf, reviewStage && x.Compact).Count);
@@ -197,6 +197,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 support = conclusion == "Grounded" ? review?.Support : null,
                                 confidence = proposal.Confidence,
                                 proposalDecisionType = proposal.DecisionType,
+                                balanceReason = ContributionFinancialContext.BalanceReason(guidance.RequestedAmount, workItem.Candidates, proposal, review, reviewResolution),
                                 proposalReason = proposal.Reason,
                                 initialAiAllocation = initialProjection.ProposedAllocation,
                                 initialProjection,
@@ -291,8 +292,8 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
     private static object? NeedMetadata(PortfolioDecision decision)
         => decision.PrimaryNeed is { } need ? new { AssetClass = need.AssetClass.ToString(), need.CurrentPercentage, need.TargetPercentage, need.GapPercentagePoints } : null;
 
-    private static string WithWarnings(string reason, ContributionQualityCheck quality)
-        => quality.Warnings.Count == 0 ? reason : $"{reason} {string.Join(" ", quality.Warnings)}";
+    private static string WithWarnings(string reason, ContributionQualityCheck quality, string separator = " ")
+        => quality.Warnings.Count == 0 ? reason : $"{reason}{separator}{string.Join(" ", quality.Warnings)}";
 
     internal static void ApplyFallback(PersistedContributionGuidance guidance, PortfolioDecision decision, string reason,
         string code, ContributionGuidanceWorkItem workItem, string executionPath, ContributionQualityCheck? rejected = null)
