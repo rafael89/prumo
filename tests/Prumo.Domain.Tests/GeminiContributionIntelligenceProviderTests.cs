@@ -258,6 +258,8 @@ public sealed class GeminiContributionIntelligenceProviderTests
         Assert.Contains("tese de investimento", Prompt(first));
         var prompt = Prompt(second);
         Assert.Contains("revisor crítico", prompt);
+        Assert.Contains("150 a 250 palavras como referência flexível", prompt);
+        Assert.Contains(@"parágrafos curtos separados por uma linha em branco (\n\n no valor JSON)", prompt);
         using var data = JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{", StringComparison.Ordinal) + 1)..]);
         var root = data.RootElement;
         Assert.Equal(thesis, root.GetProperty("originalThesis").GetString());
@@ -275,7 +277,7 @@ public sealed class GeminiContributionIntelligenceProviderTests
         var accepted = resolution.ReviewAccepted ? review : null;
         Assert.Equal(expected == 0 ? "Inconclusive" : "Allocation",
             ContributionFinancialContext.Conclusion(candidates, resolution.FinalAllocations, accepted, DateTimeOffset.UtcNow));
-        Assert.Equal(accepted == null ? thesis.Replace('\n', ' ') : final,
+        Assert.Equal(accepted == null ? thesis : final,
             ContributionFinancialContext.QualitativeComparison(accepted?.Reason ?? proposal.Reason));
     }
 

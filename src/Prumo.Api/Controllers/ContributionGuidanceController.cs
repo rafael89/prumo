@@ -267,7 +267,10 @@ public sealed class ContributionGuidanceController(PrumoDbContext db, PortfolioA
                 reasons = Array.Empty<string>(),
                 missingData = Array.Empty<string>()
             },
-            reasons = new[] { aiGeneratedAllocation ? null : DecisionReason(decision?.DecisionEvidence), string.IsNullOrWhiteSpace(item.Reasoning) ? null : ContributionText.NormalizeAssetClassNames(item.Reasoning), sectorImpact }.Where(x => !string.IsNullOrWhiteSpace(x)).Cast<string>().ToArray(),
+            reasons = new[] { aiGeneratedAllocation ? null : DecisionReason(decision?.DecisionEvidence), string.IsNullOrWhiteSpace(item.Reasoning) ? null : ContributionText.NormalizeAssetClassNames(item.Reasoning), aiGeneratedAllocation ? null : sectorImpact }.Where(x => !string.IsNullOrWhiteSpace(x)).Cast<string>().ToArray(),
+            portfolioImpact = aiGeneratedAllocation
+                ? ExtractMetadataStrings(item.MetadataJson, "portfolioImpact").Append(sectorImpact).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray()
+                : Array.Empty<string>(),
             evidence = allocations.SelectMany(x => x.evidence).Distinct().ToArray(),
             analysis = new
             {

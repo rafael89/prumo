@@ -114,23 +114,28 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             var contextAsOf = workItem.Baseline.GeneratedAt;
                             var conclusion = ContributionFinancialContext.Conclusion(workItem.Candidates, finalAllocations,
                                 reviewResolution.ReviewAccepted ? review : null, contextAsOf);
+                            var portfolioImpact = new List<string>();
                             if (conclusion == "Allocation")
                             {
-                                var comparison = ContributionFinancialContext.QualitativeComparison(finalReason);
+                                finalReason = ContributionFinancialContext.QualitativeComparison(finalReason);
+                                if (string.IsNullOrWhiteSpace(finalReason))
+                                    finalReason = "A análise não trouxe fundamentos suficientes para explicar a distribuição proposta.";
                                 var impact = finalProjection.Impact;
                                 var tickers = string.Join(", ", finalProjection.ProposedAllocation.Select(a => a.Ticker));
                                 var culture = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
-                                finalReason = (comparison.Length == 0 ? "" : comparison + " ") + string.Create(culture,
-                                    $"Com {tickers}, a maior posição passaria de {impact.LargestPositionWeightBefore:F2}% para {impact.LargestPositionWeightAfter:F2}% da carteira.");
+                                portfolioImpact.Add(string.Create(culture,
+                                    $"Com {tickers}, a maior posição passaria de {impact.LargestPositionWeightBefore:F2}% para {impact.LargestPositionWeightAfter:F2}% da carteira."));
                                 foreach (var group in finalAllocations.GroupBy(a => workItem.Candidates.Single(c => c.CandidateKey == a.Key).AssetClass))
                                 {
                                     var holdings = workItem.Candidates.Where(c => c.AssetClass == group.Key).ToArray();
                                     var total = workItem.Candidates.Sum(c => c.CurrentValue) + finalAllocations.Sum(a => a.Amount);
                                     var after = (holdings.Sum(c => c.CurrentValue) + group.Sum(a => a.Amount)) / total * 100m;
-                                    finalReason += string.Create(culture,
-                                        $" O peso de {ContributionText.AssetClassLabel(group.Key)} passaria de {holdings[0].CurrentClassWeight:F2}% para {after:F2}% da carteira, com meta de {holdings[0].TargetClassWeight:0.##}%.");
+                                    portfolioImpact.Add(string.Create(culture,
+                                        $"O peso de {ContributionText.AssetClassLabel(group.Key)} passaria de {holdings[0].CurrentClassWeight:F2}% para {after:F2}% da carteira, com meta de {holdings[0].TargetClassWeight:0.##}%."));
                                 }
                             }
+                            var persisted = ToPersistedAllocations(guidance.Id, finalAllocations, workItem.Candidates, proposal.Confidence).ToArray();
+                            if (ProjectedPortfolioReason(persisted, workItem) is { } projection) portfolioImpact.Add(projection);
                             finalReason = WithWarnings(finalReason, qualityCheck);
                             var intelligence = eligibleCandidates.Where(c => c.CandidateIntelligence != null)
                                 .Select(c => (Data: c.CandidateIntelligence!, Compact: ContributionIntelligencePrompt.CompactReviewContext(c, initialProjection))).ToArray();
@@ -229,9 +234,10 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                                 reviewPromptVersion = review?.Metadata.PromptVersion,
                                 finalAllocation = finalProjection.ProposedAllocation,
                                 finalProjection,
+                                portfolioImpact,
                                 compositionChangedAfterProjection = reviewResolution.CompositionChangedAfterProjection
                             }));
-                            guidance.ReplaceAllocations(ToPersistedAllocations(guidance.Id, finalAllocations, workItem.Candidates, proposal.Confidence));
+                            guidance.ReplaceAllocations(persisted);
                         }
                         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                         {
@@ -246,7 +252,9 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
                             logger.LogWarning(ex, "Resposta da IA não utilizável para o job de guidance {JobId}; fallback determinístico aplicado", job.Id);
                         }
                     }
-                    AppendProjectedPortfolioReason(guidance, workItem);
+                    if (usedFallback && ProjectedPortfolioReason(guidance.Allocations, workItem) is { } fallbackProjection)
+                        guidance.UpdateIntelligence(guidance.Provider, guidance.Model, guidance.IntelligenceAvailability,
+                            string.IsNullOrWhiteSpace(guidance.Reasoning) ? fallbackProjection : $"{guidance.Reasoning}\n{fallbackProjection}", guidance.MetadataJson);
                     var publication = ContributionGuidancePublication.From(guidance);
                     var published = await PublishAsync(job.Id, claimedAttempt, publication, stoppingToken);
                     if (!published)
@@ -336,15 +344,15 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
         _ => ("A IA não respondeu corretamente; a distribuição foi calculada pela estratégia e pelas posições atuais da carteira.", "ai-unavailable")
     };
 
-    private static void AppendProjectedPortfolioReason(PersistedContributionGuidance guidance, ContributionGuidanceWorkItem workItem)
+    private static string? ProjectedPortfolioReason(IEnumerable<PersistedContributionGuidanceAllocation> allocations, ContributionGuidanceWorkItem workItem)
     {
         var candidatesByKey = workItem.Candidates.ToDictionary(x => x.CandidateKey);
         var classCandidates = workItem.Candidates.GroupBy(x => x.AssetClass).ToArray();
         var currentTotal = workItem.Candidates.Sum(x => x.CurrentValue);
-        var allocatedTotal = guidance.Allocations.Sum(x => x.Amount);
-        if (classCandidates.Length == 0 || allocatedTotal <= 0 || currentTotal + allocatedTotal <= 0) return;
+        var allocatedTotal = allocations.Sum(x => x.Amount);
+        if (classCandidates.Length == 0 || allocatedTotal <= 0 || currentTotal + allocatedTotal <= 0) return null;
 
-        var allocatedByClass = guidance.Allocations
+        var allocatedByClass = allocations
             .Where(x => x.AssetId is not null && candidatesByKey.ContainsKey(CandidateIdentity.Known(x.AssetId.Value).Key))
             .GroupBy(x => candidatesByKey[CandidateIdentity.Known(x.AssetId!.Value).Key].AssetClass)
             .ToDictionary(x => x.Key, x => x.Sum(item => item.Amount));
@@ -357,9 +365,7 @@ public sealed class ContributionGuidanceWorker(IServiceScopeFactory scopes, ILog
             return Math.Abs(projectedWeight - first.TargetClassWeight);
         });
         var direction = after < before ? "reduziu" : after > before ? "aumentou" : "manteve";
-        var projection = $"Simulação pós-aporte: o desvio agregado das classes {direction} de {before:0.##} para {after:0.##} p.p. considerando {allocatedTotal:0.##} alocados.";
-        guidance.UpdateIntelligence(guidance.Provider, guidance.Model, guidance.IntelligenceAvailability,
-            string.IsNullOrWhiteSpace(guidance.Reasoning) ? projection : $"{guidance.Reasoning}\n{projection}", guidance.MetadataJson);
+        return $"Simulação pós-aporte: o desvio agregado das classes {direction} de {before:0.##} para {after:0.##} p.p. considerando {allocatedTotal:0.##} alocados.";
     }
 
     private static PersistedContributionGuidanceAllocation PersistedAllocation(Guid guidanceId, CandidateAllocation allocation, ContributionCandidate candidate, decimal confidence, string evidence = "[]")

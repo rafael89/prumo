@@ -285,6 +285,11 @@ public sealed class ContributionFinancialContextTests
         foreach (var prompt in new[] { proposal, review })
         {
             Assert.Contains("Primeiro compare todos os elegíveis entre classes", prompt);
+            var merits = prompt.IndexOf("atrativo econômico mais relevante", StringComparison.Ordinal);
+            var risks = prompt.IndexOf("Confronte cada atrativo", StringComparison.Ordinal);
+            Assert.True(merits >= 0 && merits < risks && risks < prompt.IndexOf("Só depois avalie o aporte", StringComparison.Ordinal));
+            Assert.Contains("Clareza documental não prova superioridade econômica", prompt);
+            Assert.Contains("Preserve evidências independentes", prompt);
             Assert.Contains("Só depois avalie o aporte", prompt);
             Assert.Contains("preferência qualitativa", prompt);
             Assert.Contains("Falta de dados não prova equivalência econômica", prompt);
@@ -298,6 +303,8 @@ public sealed class ContributionFinancialContextTests
             Assert.Equal(10, eligible[0].GetProperty("unitPrice").GetDecimal());
             Assert.False(eligible[0].GetProperty("priceComparison").TryGetProperty("unitPrice", out _));
         }
+        Assert.Contains("mérito da alternativa", proposal);
+        Assert.Contains("melhor argumento econômico", review);
         Assert.Contains("principal fragilidade", review);
         Assert.Contains("substituição integral por outra classe", review);
     }

@@ -269,7 +269,8 @@ public sealed record PersistedContributionCandidate(
     CandidateIntelligence? CandidateIntelligence,
     string? ExternalName,
     string? ExternalSourceReference,
-    decimal? UnitPrice = null, PositionCost? PositionCost = null, DateOnly? MatchingCloseDate = null)
+    decimal? UnitPrice = null, PositionCost? PositionCost = null, DateOnly? MatchingCloseDate = null,
+    bool PositionCostChecked = false)
 {
     public static PersistedContributionCandidate From(ContributionCandidate candidate) => new(
         candidate.Identity, candidate.Ticker, candidate.AssetClass, candidate.CurrentValue, candidate.CurrentWeight,
@@ -281,7 +282,7 @@ public sealed record PersistedContributionCandidate(
         candidate.CurrencyExposures, candidate.ListingCountryCode, candidate.TradingCurrency, candidate.FinancialSnapshot,
         candidate.IsEstablishingPosition, candidate.FundType, candidate.UnderlyingSectorExposure,
         candidate.CandidateIntelligence, candidate.ExternalName, candidate.ExternalSourceReference, candidate.UnitPrice,
-        candidate.PositionCost, candidate.MatchingCloseDate);
+        candidate.PositionCost, candidate.MatchingCloseDate, PositionCostChecked: true);
 
     public ContributionCandidate ToRuntime()
         => new(Identity, Ticker, AssetClass, CurrentValue, CurrentWeight, CurrentClassWeight, TargetClassWeight, ClassBudget,
@@ -291,7 +292,7 @@ public sealed record PersistedContributionCandidate(
             GeographicExposures, EconomicCurrencyExposureCoverage, CurrencyExposures, ListingCountryCode, TradingCurrency,
             FinancialSnapshot)
         {
-            UnitPrice = UnitPrice, PositionCost = PositionCost, MatchingCloseDate = MatchingCloseDate,
+            UnitPrice = UnitPrice, PositionCost = PositionCostChecked ? PositionCost : null, MatchingCloseDate = MatchingCloseDate,
             IsEstablishingPosition = IsEstablishingPosition, FundType = FundType,
             UnderlyingSectorExposure = UnderlyingSectorExposure, CandidateIntelligence = CandidateIntelligence,
             ExternalName = ExternalName, ExternalSourceReference = ExternalSourceReference

@@ -608,6 +608,56 @@ public sealed class ContributionGuidanceControllerTests
         Assert.Equal(matches ? date.ToString("yyyy-MM-dd") : null, comparison.GetProperty("matchingCloseDate").GetString());
     }
 
+    [Theory]
+    [InlineData(4, 30, false, false)]
+    [InlineData(10, 35, false, false)]
+    [InlineData(10, 30, true, false)]
+    [InlineData(10, 30, false, true)]
+    public async Task PriceComparisonRequiresConsistentLedger(int quantity, int price, bool split, bool verified)
+    {
+        await using var db = CreateDbContext();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, _) = await SeedPortfolioAsync(db);
+        var position = Assert.Single(portfolio.Positions);
+        var buy = new PortfolioTransaction(portfolio.Id, PortfolioTransactionType.Buy, DateTimeOffset.UtcNow.AddDays(-1),
+            null, quantity * price);
+        buy.Items.Add(new(buy.Id, position.AssetId, quantity, price));
+        db.Add(buy);
+        if (split)
+            db.Add(new AssetCorporateAction(position.AssetId, CorporateActionType.StockSplit,
+                DateOnly.FromDateTime(DateTime.UtcNow), FinancialDatePrecision.Exact, 2, 1, FinancialSource.Manual));
+        await db.SaveChangesAsync(ct);
+        await CreateController(db).Generate(portfolio.Id, new(400), ct);
+        var job = await db.ContributionGuidanceJobs.SingleAsync(ct);
+        var work = JsonSerializer.Deserialize<PersistedContributionGuidanceWorkItem>(job.CandidatesJson)!.ToRuntime();
+        var candidate = Assert.Single(work.Candidates);
+        Assert.Equal(40m, candidate.UnitPrice);
+        Assert.Equal(verified, candidate.ComparePrice(400) != null);
+        var projection = CompositionProjectionEvaluator.Project(work.Candidates, [new CandidateAllocation(position.AssetId, 400)]);
+        var proposal = ContributionIntelligencePrompt.BuildAllocationProposal(portfolio.Id, 400, work.Candidates, []);
+        var review = ContributionIntelligencePrompt.BuildAllocationReview(portfolio.Id, 400, work.Candidates, [], InvestorPolicy.Current, projection);
+        foreach (var prompt in new[] { proposal, review })
+            Assert.Equal(verified, prompt.Contains("\"priceComparison\":", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PortfolioImpactIsSeparateFromInvestorConclusion()
+    {
+        await using var db = CreateDbContext();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, targets) = await SeedPortfolioAsync(db);
+        var guidance = AddCompletedGuidance(db, portfolio, targets, "R4-9.2");
+        const string thesis = "A renda favorece a escolha.\n\nO risco é a vacância.";
+        const string impact = "O peso da classe passaria de 40% para 41%.";
+        guidance.UpdateIntelligence("AI", "test", "IntelligenceAvailable", thesis,
+            JsonSerializer.Serialize(new { selectionMode = "ai-constrained-allocation", portfolioImpact = new[] { impact } }));
+        await db.SaveChangesAsync(ct);
+        var response = Assert.IsType<OkObjectResult>((await CreateController(db).Get(portfolio.Id, guidance.Id, ct)).Result);
+        var json = JsonSerializer.SerializeToElement(response.Value, JsonSerializerOptions.Web);
+        Assert.Equal(thesis, Assert.Single(json.GetProperty("reasons").EnumerateArray()).GetString());
+        Assert.Equal(impact, Assert.Single(json.GetProperty("portfolioImpact").EnumerateArray()).GetString());
+    }
+
     private static async Task<(Portfolio Portfolio, IReadOnlyList<TargetAllocation> Targets)> SeedPortfolioAsync(PrumoDbContext db)
     {
         var portfolio = new Portfolio("Carteira de teste");

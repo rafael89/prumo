@@ -91,7 +91,12 @@ public sealed class PortfolioImportsController : ControllerBase
             else if (!string.IsNullOrWhiteSpace(item.Cnpj) && string.IsNullOrWhiteSpace(asset.Cnpj)) { asset.SetCnpj(item.Cnpj); cnpjsRecorded++; }
             var position = portfolio.Positions.SingleOrDefault(p => p.AssetId == asset.Id);
             if (position is null) { position = new PortfolioPosition(portfolio.Id, asset.Id, item.Quantity, item.AveragePrice ?? 0, item.CurrentPrice); portfolio.Positions.Add(position); db.PortfolioPositions.Add(position); addedToPortfolio++; }
-            else { position.Update(item.Quantity, item.AveragePrice ?? position.AveragePrice, item.CurrentPrice ?? position.CurrentPrice); updated++; }
+            else
+            {
+                var average = item.AveragePrice ?? (position.Quantity == item.Quantity ? position.AveragePrice : 0);
+                position.Update(item.Quantity, average, item.CurrentPrice ?? position.CurrentPrice);
+                updated++;
+            }
         }
         PortfolioCalculator.RecalculateWeights(portfolio.Positions);
         await db.SaveChangesAsync(ct);

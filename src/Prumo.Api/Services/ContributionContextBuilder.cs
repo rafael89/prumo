@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Prumo.Application.Abstractions;
 using Prumo.Application.Contributions;
 using Prumo.Application.Explainability;
+using Prumo.Application.Performance;
 using Prumo.Application.Portfolio;
 using Prumo.Application.Radar;
 using Prumo.Domain.Entities;
@@ -143,6 +144,13 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             .ToDictionary(x => x.AssetId, x => x.CurrentPrice!.Value);
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var holdings = portfolio.Positions.ToDictionary(x => x.AssetId);
+        var holdingIds = holdings.Keys.ToArray();
+        var actions = await db.AssetCorporateActions.AsNoTracking()
+            .Where(x => holdingIds.Contains(x.AssetId) && x.EffectiveDate <= today)
+            .GroupBy(x => x.AssetId).Select(g => new { Id = g.Key, Date = g.Max(x => x.EffectiveDate) })
+            .ToDictionaryAsync(x => x.Id, x => x.Date, ct);
+        var trades = canonicalTransactions.SelectMany(t => t.Items.Select(i => (Transaction: t, Item: i)))
+            .ToLookup(x => x.Item.AssetId);
         var quoteIds = prices.Keys.ToArray();
         var closeDates = new Dictionary<Guid, DateOnly>();
         if (quoteIds.Length > 0)
@@ -184,8 +192,8 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
                 UnitPrice = position.AssetType is AssetType.Stock or AssetType.Fii or AssetType.Etf
                     && (position.TradingCurrency is null or "BRL") && decimal.Round(prices.GetValueOrDefault(position.AssetId), 2) is > 0 and var price
                     ? price : null,
-                PositionCost = holdings.TryGetValue(position.AssetId, out var holding) && holding.Quantity > 0 && holding.AveragePrice > 0
-                    ? new(holding.Quantity, holding.AveragePrice) : null,
+                PositionCost = holdings.TryGetValue(position.AssetId, out var holding)
+                    ? VerifiedCost(holding, trades[position.AssetId], actions.GetValueOrDefault(position.AssetId)) : null,
                 MatchingCloseDate = closeDates.TryGetValue(position.AssetId, out var date) ? date : null,
                 FundType = position.FundType,
                 UnderlyingSectorExposure = position.UnderlyingSectorExposure,
@@ -203,7 +211,7 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
             };
         }).ToArray();
 
-        candidates = await ContributionHistoryQueries.EnrichAsync(db, candidates, assetsById, now, ct);
+        candidates = await ContributionHistoryQueries.EnrichAsync(db, candidates, assetsById, actions, now, ct);
         candidates = candidates.Select(c => ContributionFinancialContext.AsOf(c, now)).ToArray();
         var planning = await ContributionPlanningQueries.BuildAsync(db, portfolioId, canonicalTransactions, candidates, health, now, ct);
         var baseline = new ContributionGuidanceCalculator().Calculate(new(portfolioId, amount, health, positions, inputs), candidates, planning, prepareOnly: true);
@@ -257,6 +265,26 @@ public sealed class ContributionContextBuilder(PrumoDbContext db, PortfolioAsses
         if (persistedChars >= physicalLimit)
             throw new InvalidOperationException($"O contexto de candidatos excede o limite físico de {physicalLimit} caracteres mesmo após a projeção e a compactação técnica.");
         return selected with { CandidatePayloadPersistedChars = persistedChars };
+    }
+
+    internal static PositionCost? VerifiedCost(PortfolioPosition holding,
+        IEnumerable<(CanonicalTransactionDto Transaction, CanonicalTransactionItemDto Item)> trades, DateOnly lastAction)
+    {
+        if (holding.Quantity <= 0 || holding.AveragePrice <= 0) return null;
+        var history = new List<PerformanceTransaction>();
+        foreach (var (transaction, item) in trades)
+        {
+            if (transaction.HasFieldConflict || item.Quantity <= 0 || item.UnitPrice <= 0 ||
+                lastAction >= DateOnly.FromDateTime(transaction.OccurredAt.UtcDateTime)) return null;
+            history.Add(new(Enum.Parse<PortfolioTransactionType>(transaction.Type), item.Quantity, item.UnitPrice,
+                transaction.OccurredAt, Enum.Parse<FinancialDatePrecision>(transaction.DatePrecision)));
+        }
+
+        // A declared opening average can stand alone. A partial ledger cannot validate a blended cost.
+        if (history.Count == 0 ? lastAction != default :
+            PerformanceCalculator.CalculateCostBasis(history, holding.Quantity, holding.AveragePrice).Coverage != PerformanceCoverage.Complete)
+            return null;
+        return new(holding.Quantity, holding.AveragePrice);
     }
 
     private static ContributionCandidate ProjectForR5(ContributionCandidate candidate) => candidate with

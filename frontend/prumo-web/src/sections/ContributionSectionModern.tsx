@@ -21,7 +21,7 @@ type AnalysisTrace = { conclusion?: string; reviewConsiderations?: string[]; eva
 type ClassAllocation = { assetClass: number; amount: number; reason: string }
 type DecisionNeed = { type: string; dimension: string; key?: string | null; severity: number; confidence: string; coverage: string; reasons: string[] }
 type Decision = { decisionType: 'ReinforceExisting' | 'AddNewAsset' | 'SplitContribution' | 'NoAction'; primaryNeed?: { assetClass: string; gapPercentagePoints: number } | null; recommendedScenario?: { deviationBefore: number; deviationAfter: number; allocations?: { assetId: string }[] } | null; decisionEvidence?: { primaryNeed: string; decisiveFactor: string; concentrationEffect: string; qualityContext: string; valuationContext: string } | null; secondaryNeeds?: DecisionNeed[]; missingData: string[]; reasons: string[] }
-type Guidance = { reasoning?: string; guidanceId: string; requestedAmount: number; allocations: Allocation[]; classAllocations?: ClassAllocation[]; avoidedCandidates?: AvoidedCandidate[]; allocatedAmount: number; unallocatedAmount: number; reasons: string[]; evidence?: string[]; analysis?: AnalysisTrace; intelligenceAvailability?: string; jobStatus?: string; decision?: Decision | null }
+type Guidance = { portfolioImpact?: string[]; reasoning?: string; guidanceId: string; requestedAmount: number; allocations: Allocation[]; classAllocations?: ClassAllocation[]; avoidedCandidates?: AvoidedCandidate[]; allocatedAmount: number; unallocatedAmount: number; reasons: string[]; evidence?: string[]; analysis?: AnalysisTrace; intelligenceAvailability?: string; jobStatus?: string; decision?: Decision | null }
 type Position = { id: string }
 
 const money = (value: number, hidden: boolean) => hidden ? 'R$ ••••••' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value)
@@ -31,9 +31,9 @@ const primaryNeedClassLabels: Record<string, string> = { BrazilianStock: 'Açõe
 
 const points = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
-function PortfolioImpact({ decision }: { decision: Decision }) {
-  const { primaryNeed, recommendedScenario, secondaryNeeds, missingData, reasons } = decision
-  if (!primaryNeed && !recommendedScenario && !secondaryNeeds?.length && !missingData?.length && !reasons?.length) return null
+function PortfolioImpact({ decision, impact }: { decision?: Decision | null; impact?: string[] }) {
+  const { primaryNeed, recommendedScenario, secondaryNeeds, missingData, reasons } = decision ?? {}
+  if (!impact?.length && !primaryNeed && !recommendedScenario && !secondaryNeeds?.length && !missingData?.length && !reasons?.length) return null
   return (
     <section className="mt-5 text-sm leading-6 text-slate-600">
       <h3 className="font-semibold text-slate-900">Impacto na carteira</h3>
@@ -42,6 +42,7 @@ function PortfolioImpact({ decision }: { decision: Decision }) {
         {' · '}<strong className="font-semibold text-slate-800">{points.format(primaryNeed.gapPercentagePoints)} p.p.</strong> abaixo da meta
       </p>}
       <div className="space-y-1 text-xs leading-5 text-slate-600">
+        {impact?.map(text => <p key={text}>{text}</p>)}
         {recommendedScenario && <p>Desvio da carteira de {points.format(recommendedScenario.deviationBefore)} para {points.format(recommendedScenario.deviationAfter)} p.p.</p>}
         {secondaryNeeds?.slice(0, 2).map(need => <p key={`${need.type}-${need.key}`}>{need.reasons[0]}</p>)}
         {missingData?.[0] && <p>{missingData[0]}</p>}
@@ -147,7 +148,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
   const alternatives = completed?.avoidedCandidates ?? []
   const hasNotes = Boolean(review.length || alternatives.length || limitations.length)
 
-  return <section className="contribution-modern mx-auto max-w-6xl min-w-0 px-6 pb-24 pt-3">
+  return <section className="contribution-modern mx-auto w-full max-w-358 min-w-0 px-6 pb-24 pt-3">
     <div className="rounded-[1.75rem] border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
       <header className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 md:flex-row md:items-center">
         <div>
@@ -224,13 +225,15 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
                 {incomeKinds[d.kind] ?? 'Proventos'} ({incomeBases[d.basis] ?? 'base não informada'}) em {d.months} de 12 meses documentados
                 {' · '}R$ {d.perShare.toLocaleString('pt-BR', { maximumFractionDigits: 8 })} por unidade, equivalentes a {money(d.total, false)} na quantidade simulada. Histórico, sem previsão de renda.
               </p>)}
-              {!privacyHidden && <PositionPrice comparison={item.priceComparison} />}
+              {!privacyHidden && (item.priceComparison
+                ? <PositionPrice comparison={item.priceComparison} />
+                : item.assetId && !!item.unitPrice && <p className="mt-2 text-xs text-slate-500">Preço médio de aquisição indisponível.</p>)}
             </div>)}</div>
             {completed.unallocatedAmount > 0 && <p className="mt-4 flex justify-between border-t border-slate-100 pt-3 text-sm text-slate-600">
               <span>Saldo disponível</span><strong>{money(completed.unallocatedAmount, privacyHidden)}</strong>
             </p>}
             {completed.unallocatedAmount > 0 && isAiAssisted && !isFallback && <p className="mt-1 text-xs leading-5 text-slate-500">{contextMessage}</p>}
-            {completed.decision && <PortfolioImpact decision={completed.decision} />}
+            <PortfolioImpact decision={completed.decision} impact={completed.portfolioImpact?.map(displayReason)} />
             {completed.allocations.length > 0 && <div className="mt-5 border-t border-slate-100 pt-4">
               <h3 className="text-sm font-semibold text-slate-900">Registro do aporte</h3>
               <p className="mt-1 text-xs leading-5 text-slate-500">Registre apenas as compras que você realizou.</p>

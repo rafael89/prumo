@@ -50,7 +50,10 @@ public sealed class PortfolioPosition
         if (quantity <= 0) throw new ArgumentOutOfRangeException(nameof(quantity));
         if (unitPrice <= 0) throw new ArgumentOutOfRangeException(nameof(unitPrice));
         var newQuantity = Quantity + quantity;
-        var newAveragePrice = ((Quantity * AveragePrice) + (quantity * unitPrice)) / newQuantity;
+        // Zero on an existing holding denotes missing acquisition cost.
+        var newAveragePrice = Quantity > 0 && AveragePrice == 0
+            ? 0
+            : ((Quantity * AveragePrice) + (quantity * unitPrice)) / newQuantity;
         Update(newQuantity, newAveragePrice, CurrentPrice);
     }
 

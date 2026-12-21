@@ -143,6 +143,21 @@ public sealed class PortfolioImportAcceptanceTests
     }
 
     [RelationalFact]
+    public async Task Import_without_cost_does_not_extend_an_average_to_a_different_quantity()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var asset = new Asset("PETR4", "Petrobras", AssetType.Stock, "Energia");
+        fixture.Db.AddRange(asset, new PortfolioPosition(fixture.PortfolioId, asset.Id, 5, 25, 32));
+        await fixture.Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var preview = await fixture.ReadPreviewAsync(new FakeImporter(averagePrice: null));
+        await fixture.ConfirmAsync(preview.ImportSessionId);
+        fixture.Db.ChangeTracker.Clear();
+        var position = await fixture.Db.PortfolioPositions.SingleAsync();
+        Assert.Equal(10, position.Quantity);
+        Assert.Equal(0, position.AveragePrice);
+    }
+
+    [RelationalFact]
     public async Task Duplicate_preview_cannot_overwrite_a_purchase_after_the_first_confirmation()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -276,13 +291,13 @@ public sealed class PortfolioImportAcceptanceTests
         { await Db.DisposeAsync(); await using var connection = new NpgsqlConnection(adminConnection); await connection.OpenAsync(); await using var command = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", connection); await command.ExecuteNonQueryAsync(); }
     }
 
-    private sealed class FakeImporter(IReadOnlyList<NormalizedPortfolioImportTransaction>? extraTransactions = null) : IPortfolioImporter
+    private sealed class FakeImporter(IReadOnlyList<NormalizedPortfolioImportTransaction>? extraTransactions = null, decimal? averagePrice = 30) : IPortfolioImporter
     {
         public bool CanHandle(string fileName, string? contentType, ReadOnlySpan<byte> header) => true;
         public Task<NormalizedPortfolioImport> ParseAsync(Stream content, CancellationToken cancellationToken = default)
         {
             var date = new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.Zero);
-            var import = new NormalizedPortfolioImport(PortfolioImportSource.B3File, date, SnapshotCompleteness.Complete, [new("PETR4", "Petrobras", AssetType.Stock, AssetClass.BrazilianStock, 10, 32, 320, 30, "B3")], [], []);
+            var import = new NormalizedPortfolioImport(PortfolioImportSource.B3File, date, SnapshotCompleteness.Complete, [new("PETR4", "Petrobras", AssetType.Stock, AssetClass.BrazilianStock, 10, 32, 320, averagePrice, "B3")], [], []);
             import = import with { Transactions = [new("PETR4", date, 10, 32, 320, "B3", PortfolioTransactionType.Buy, FinancialDatePrecision.Exact), .. extraTransactions ?? []] };
             return Task.FromResult(import);
         }

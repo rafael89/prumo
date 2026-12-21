@@ -39,6 +39,20 @@ public sealed class TargetAllocationAndGuidanceTests
     }
 
     [Fact]
+    public void Applying_buy_does_not_price_an_unknown_opening_position_at_zero()
+    {
+        var position = new PortfolioPosition(Guid.NewGuid(), Guid.NewGuid(), 20, 0, 15);
+        position.ApplyBuy(10, 12);
+        position.ApplyBuy(5, 14);
+        Assert.Equal(35, position.Quantity);
+        Assert.Equal(0, position.AveragePrice);
+        Assert.Equal(525, position.CurrentValue);
+        var opening = new PortfolioPosition(Guid.NewGuid(), Guid.NewGuid(), 0, 0, 15);
+        opening.ApplyBuy(10, 12);
+        Assert.Equal(12, opening.AveragePrice);
+    }
+
+    [Fact]
     public void Applying_buy_rejects_non_positive_values()
     {
         var position = new PortfolioPosition(Guid.NewGuid(), Guid.NewGuid(), 1, 10, 10);

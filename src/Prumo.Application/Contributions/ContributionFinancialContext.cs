@@ -152,10 +152,11 @@ public static class ContributionFinancialContext
     public static string QualitativeComparison(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
-        return string.Join(" ", Regex.Split(text.Trim(), @"(?<=[.!?])\s+")
+        var sentences = Regex.Split(text.Trim(), @"(?<=[.!?])(?=\s+)");
+        return string.Concat(sentences
             .Select(sentence => Regex.Replace(sentence,
                 @"(?i)\bsem resultado recorrente\b(?! (?:informado|confirmado|documentado))", "sem resultado recorrente documentado"))
-            .Where(sentence => !HasUnsupportedClaim(sentence)));
+            .Where(sentence => !HasUnsupportedClaim(sentence.TrimStart()))).Trim();
     }
 
     // A confidence label alone cannot establish a financial opportunity.

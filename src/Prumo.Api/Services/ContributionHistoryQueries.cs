@@ -11,7 +11,7 @@ namespace Prumo.Api.Services;
 internal static class ContributionHistoryQueries
 {
     public static async Task<ContributionCandidate[]> EnrichAsync(PrumoDbContext db, ContributionCandidate[] candidates,
-        IReadOnlyDictionary<Guid, Asset> assets, DateTimeOffset now, CancellationToken ct)
+        IReadOnlyDictionary<Guid, Asset> assets, IReadOnlyDictionary<Guid, DateOnly> actions, DateTimeOffset now, CancellationToken ct)
     {
         var eligible = candidates.Where(c => !c.HasBlock && c.ClassBudget > 0 && c.AssetType is AssetType.Stock or AssetType.Fii).ToArray();
         var stocks = eligible.Where(c => c.AssetType == AssetType.Stock).Select(c => c.AssetId).ToArray();
@@ -21,7 +21,6 @@ internal static class ContributionHistoryQueries
         var from = today.AddYears(-3).AddMonths(-4);
         var series = eligible.ToDictionary(x => x.AssetId, _ => new List<FinancialObservation>());
         var supplemental = eligible.ToDictionary(x => x.AssetId, _ => new List<FinancialObservation>());
-        var actions = new Dictionary<Guid, DateOnly>();
         if (stocks.Length > 0)
         {
             var statements = await db.AssetFundamentalSnapshots.AsNoTracking()
@@ -77,9 +76,6 @@ internal static class ContributionHistoryQueries
 
         if (assetIds.Length > 0)
         {
-            actions = await db.AssetCorporateActions.AsNoTracking().Where(x => assetIds.Contains(x.AssetId) && x.EffectiveDate <= today)
-                .GroupBy(x => x.AssetId).Select(g => new { Id = g.Key, Date = g.Max(x => x.EffectiveDate) })
-                .ToDictionaryAsync(x => x.Id, x => x.Date, ct);
             var prices = await db.AssetPrices.AsNoTracking().Where(x => assetIds.Contains(x.AssetId) && x.Currency == "BRL"
                     && x.PriceDate >= from && x.PriceDate <= today && x.FetchedAt <= now)
                 .Select(x => new { x.AssetId, x.PriceDate, x.Close, x.FetchedAt }).ToListAsync(ct);

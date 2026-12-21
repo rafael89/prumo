@@ -408,6 +408,9 @@ public sealed class ContributionScenarioSelectionTests
         };
         var json = JsonSerializer.Serialize(PersistedContributionCandidate.From(candidate));
         var saved = JsonSerializer.Deserialize<PersistedContributionCandidate>(json)!.ToRuntime();
+        var legacy = (PersistedContributionCandidate.From(candidate) with { PositionCostChecked = false }).ToRuntime();
+        Assert.Null(legacy.ComparePrice(4392.15m));
+        Assert.Equal(candidate.UnitPrice, legacy.UnitPrice);
         var comparison = saved.ComparePrice(4392.15m)!;
         Assert.Equal(-7.04m, comparison.DifferencePercent);
         Assert.Equal(43.415m, comparison.ProjectedAveragePrice);
