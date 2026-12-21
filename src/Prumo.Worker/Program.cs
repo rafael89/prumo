@@ -70,8 +70,6 @@ IHost host = Host.CreateDefaultBuilder(args)
         services.AddSingleton<IDiscordLogNotifier>(sp => sp.GetRequiredService<DiscordLogNotificationService>());
         services.AddHostedService(sp => sp.GetRequiredService<DiscordLogNotificationService>());
         services.AddDbContext<PrumoDbContext>(options => options.UseNpgsql(context.Configuration.GetConnectionString("Postgres"), npgsql => npgsql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)));
-        services.AddScoped<MarketDataService>();
-        services.AddScoped<ExternalAssetMaterializer>();
         services.AddScoped<IProcessingJobQueue, PostgresProcessingJobQueue>();
         services.Configure<CvmFnetOptions>(context.Configuration.GetSection("Documents"));
         services.Configure<DocumentDiscoveryOptions>(context.Configuration.GetSection("DocumentDiscovery"));
@@ -80,7 +78,6 @@ IHost host = Host.CreateDefaultBuilder(args)
         services.AddHttpClient<CvmFiiMonthlyStructuredSource>();
         services.AddHttpClient<CvmFiiCnpjEnrichmentService>();
         services.AddScoped<CvmFiiMonthlyIngestionService>();
-        services.AddScoped<CvmFiiCnpjEnrichmentService>();
         services.Configure<CvmFiiIngestionOptions>(context.Configuration.GetSection("CvmFiiIngestion"));
         services.AddHttpClient("documents", client => client.Timeout = TimeSpan.FromSeconds(180));
         services.Configure<JobProcessingOptions>(context.Configuration.GetSection("Jobs"));
