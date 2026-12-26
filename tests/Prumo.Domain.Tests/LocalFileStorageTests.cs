@@ -1,3 +1,4 @@
+using Prumo.Application.Abstractions;
 using System.Text;
 using Prumo.Infrastructure.Storage;
 
@@ -5,6 +6,49 @@ namespace Prumo.Domain.Tests;
 
 public sealed class LocalFileStorageTests
 {
+    [Fact]
+    public async Task Shared_extraction_handles_concurrency_corruption_replacement_and_retention()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), $"prumo-storage-{Guid.NewGuid():N}");
+        try
+        {
+            var api = new LocalFileStorage(root);
+            var worker = new LocalFileStorage(root);
+            var id = Guid.NewGuid();
+            var file = await worker.SaveAsync(id, new MemoryStream("original"u8.ToArray()), "pdf", ct);
+            var extractor = new CountingExtractor();
+            var requests = await Task.WhenAll(worker.ExtractTextAsync(file.Path, file.Hash, extractor, ct),
+                api.ExtractTextAsync(file.Path, file.Hash, extractor, ct));
+            Assert.All(requests, r => Assert.Equal("original", r.Text));
+            Assert.Equal(1, extractor.Count);
+            Assert.Empty(await worker.DeleteUnreferencedAsync(new HashSet<string> { file.Path }, TimeSpan.Zero, ct));
+            var sidecar = Assert.Single(Directory.GetFiles(root), path => path != file.Path);
+            await File.WriteAllTextAsync(sidecar, "{", ct);
+            Assert.Equal("original", (await api.ExtractTextAsync(file.Path, file.Hash, extractor, ct)).Text);
+            Assert.Equal(2, extractor.Count);
+            var next = await worker.SaveAsync(id, new MemoryStream("new"u8.ToArray()), "pdf", ct);
+            Assert.Equal("new", (await api.ExtractTextAsync(next.Path, next.Hash, extractor, ct)).Text);
+            Assert.Equal(3, extractor.Count);
+            await worker.DeleteAsync(next.Path, ct);
+            Assert.Empty(Directory.GetFiles(root));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private sealed class CountingExtractor : IPdfTextExtractor
+    {
+        private int count;
+        public int Count => count;
+        public async Task<PdfTextExtractionResult> ExtractAsync(Stream pdf, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref count);
+            await Task.Delay(50, cancellationToken);
+            using var reader = new StreamReader(pdf);
+            return new(true, await reader.ReadToEndAsync(cancellationToken), null);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

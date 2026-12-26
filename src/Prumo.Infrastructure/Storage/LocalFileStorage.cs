@@ -3,7 +3,7 @@ using Prumo.Application.Abstractions;
 
 namespace Prumo.Infrastructure.Storage;
 
-public sealed class LocalFileStorage : IFileStorage
+public sealed partial class LocalFileStorage : IFileStorage
 {
     private readonly string rootPath;
 
@@ -46,6 +46,7 @@ public sealed class LocalFileStorage : IFileStorage
             var hash = await CalculateHashAsync(temporaryPath, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, path, overwrite: true);
+            RemoveExtraction(path);
             return new StoredFile(path, hash);
         }
         finally
@@ -64,7 +65,9 @@ public sealed class LocalFileStorage : IFileStorage
     public Task DeleteAsync(string path, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        File.Delete(ResolveStoragePath(path));
+        var source = ResolveStoragePath(path);
+        File.Delete(source);
+        RemoveExtraction(source);
         return Task.CompletedTask;
     }
 
@@ -79,6 +82,11 @@ public sealed class LocalFileStorage : IFileStorage
             cancellationToken.ThrowIfCancellationRequested();
             var info = new FileInfo(path);
             if (info.LastWriteTimeUtc > DateTime.UtcNow.Subtract(minimumAge) || normalizedReferences.Contains(NormalizePath(path))) continue;
+            if (path.EndsWith(ExtractionSuffix, StringComparison.Ordinal))
+            {
+                var source = path[..^ExtractionSuffix.Length];
+                if (normalizedReferences.Contains(NormalizePath(source)) && File.Exists(source)) continue;
+            }
             File.Delete(path);
             deleted.Add(path);
         }

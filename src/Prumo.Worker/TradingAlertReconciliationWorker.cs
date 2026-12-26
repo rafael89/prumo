@@ -28,8 +28,7 @@ public sealed class TradingAlertReconciliationWorker(
         {
             if (document.FilePath is { } path && await storage.ExistsAsync(path, ct))
             {
-                await using var file = await storage.OpenReadAsync(path, ct);
-                return (await extractor.ExtractAsync(file, ct)).Text;
+                return (await storage.ExtractTextAsync(path, document.FileHash, extractor, ct)).Text;
             }
             // Retention may have removed the PDF. Only accept the original FNet file.
             if (document.FileHash is null || !Uri.TryCreate(document.DownloadUrl, UriKind.Absolute, out var uri)

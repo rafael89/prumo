@@ -100,7 +100,8 @@ public sealed class DashboardRegressionTests
         var newerCopy = AddPublication("Comunicado de atualização administrativa.", electionDate.AddDays(-1), null, textHash: "identical-content");
         var ct = TestContext.Current.CancellationToken;
         await db.SaveChangesAsync(ct);
-        var controller = new PortfoliosController(db);
+        using var cache = new Prumo.Api.Services.PortfolioGroupingCache();
+        var controller = new PortfoliosController(db, groupingCache: cache);
 
         async Task<PaginatedResponse<DashboardAssessment>> Page(int page) => Assert.IsType<PaginatedResponse<DashboardAssessment>>(
             Assert.IsType<OkObjectResult>((await controller.GetNews(portfolio.Id, page, 2, ct)).Result).Value);
@@ -129,6 +130,23 @@ public sealed class DashboardRegressionTests
     {
         var options = new DbContextOptionsBuilder<PrumoDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new PrumoDbContext(options);
+        await CheckReportsAsync(db);
+    }
+
+    [RelationalFact]
+    public async Task PostgreSql_groups_reports_before_pagination()
+    {
+        var groupingQueries = 0;
+        await PostgresReadTest.RunAsync(CheckReportsAsync, command =>
+        {
+            if (command.Contains("News grouping candidates", StringComparison.Ordinal)) groupingQueries++;
+        });
+        // Two pages, dashboard and the updated page after a new report.
+        Assert.Equal(4, groupingQueries);
+    }
+
+    private static async Task CheckReportsAsync(PrumoDbContext db)
+    {
         var portfolio = new Portfolio("Carteira de FIIs");
         var asset = new Asset("TRXF11", "TRX", AssetType.Fii, null);
         var otherAsset = new Asset("BTLG11", "BTG Logística", AssetType.Fii, null);
@@ -160,7 +178,8 @@ public sealed class DashboardRegressionTests
         var previousDay = AddReport(asset, DocumentType.MonthlyReport, publication.AddDays(-1), "Informe publicado na véspera");
         var ct = TestContext.Current.CancellationToken;
         await db.SaveChangesAsync(ct);
-        var controller = new PortfoliosController(db);
+        using var cache = new Prumo.Api.Services.PortfolioGroupingCache();
+        var controller = new PortfoliosController(db, groupingCache: cache);
 
         async Task<PaginatedResponse<DashboardAssessment>> Page(int page) => Assert.IsType<PaginatedResponse<DashboardAssessment>>(
             Assert.IsType<OkObjectResult>((await controller.GetNews(portfolio.Id, page, 1, ct)).Result).Value);
@@ -185,6 +204,11 @@ public sealed class DashboardRegressionTests
             dashboard.RecentUpdates!.Select(item => item.DocumentId));
         Assert.All(dashboard.RecentUpdates!.Skip(2), item => Assert.Null(item.GroupedDocuments));
         Assert.Equal(DocumentType.Other, await db.Documents.Where(document => document.Id == quarterly.Id).Select(document => document.DocumentType).SingleAsync(ct));
+        var revision = AddReport(asset, DocumentType.MonthlyReport, publication.AddMinutes(1), "Revisão");
+        await db.SaveChangesAsync(ct);
+        var updated = await Page(2);
+        Assert.Equal(revision.Id, updated.Items[0].DocumentId);
+        Assert.Equal(7, updated.Items[0].GroupedDocuments!.Count);
     }
 
     [Fact]
@@ -213,7 +237,8 @@ public sealed class DashboardRegressionTests
         AddPublication(DocumentType.ManagementReport, "report", "Relatórios", "Relatório Gerencial", AnalysisClassification.Distribution);
         var ct = TestContext.Current.CancellationToken;
         await db.SaveChangesAsync(ct);
-        var controller = new PortfoliosController(db);
+        using var cache = new Prumo.Api.Services.PortfolioGroupingCache();
+        var controller = new PortfoliosController(db, groupingCache: cache);
         var dashboard = Assert.IsType<DashboardResponse>(Assert.IsType<OkObjectResult>(
             (await controller.GetDashboard(portfolio.Id, cancellationToken: ct)).Result).Value);
         var page = Assert.IsType<PaginatedResponse<DashboardAssessment>>(Assert.IsType<OkObjectResult>(

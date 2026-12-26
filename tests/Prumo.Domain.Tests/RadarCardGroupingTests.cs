@@ -9,6 +9,19 @@ public sealed class RadarCardGroupingTests
     private static readonly DateTimeOffset PublishedAt = new(2026, 11, 5, 21, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void Radar_reuses_only_matching_portfolio_and_content()
+    {
+        using var cache = new Prumo.Api.Services.PortfolioGroupingCache();
+        var portfolio = Guid.NewGuid();
+        var source = Source("Convocação de assembleia");
+        var first = cache.Radar(portfolio, [source]);
+        Assert.Same(first, cache.Radar(portfolio, [source with { }]));
+        Assert.NotSame(first, cache.Radar(Guid.NewGuid(), [source]));
+        Assert.NotSame(first, cache.Radar(portfolio, [source with { Summary = "Resultado da assembleia" }]));
+        Assert.Empty(cache.Radar(portfolio, []));
+    }
+
+    [Fact]
     public void Engie_incorporation_disclosures_share_a_card_across_document_types()
     {
         var sources = new[]

@@ -34,10 +34,19 @@ public static partial class FiiDistributionNoticeParser
             && Normalize(type).Contains("RENDIMENTOS E AMORTIZACOES", StringComparison.Ordinal);
 
     public static FiiDistributionNotice? Parse(string text, string? ticker = null, string? analysisSummary = null)
+        => ParseDocument(text, ticker).Resolve(analysisSummary);
+
+    public readonly record struct ParsedDocument(FiiDistributionNotice? Notice, bool AllowSummary)
+    {
+        public FiiDistributionNotice? Resolve(string? summary)
+            => Notice ?? (AllowSummary && summary is not null ? ParseAnalysisSummary(summary) : null);
+    }
+
+    public static ParsedDocument ParseDocument(string text, string? ticker)
     {
         var tickers = TickerField().Matches(text);
         if (ticker is null || tickers.Count == 0)
-            return ParseFields(text) ?? (analysisSummary is null ? null : ParseAnalysisSummary(analysisSummary));
+            return new(ParseFields(text), AllowSummary: true);
 
         var notices = new List<FiiDistributionNotice>();
         for (var i = 0; i < tickers.Count; i++)
@@ -47,7 +56,8 @@ public static partial class FiiDistributionNoticeParser
             var notice = ParseFields(text[tickers[i].Index..end]);
             if (notice is not null) notices.Add(notice);
         }
-        return notices.Distinct().Take(2).ToArray() is [var single] ? single : null;
+        // A general summary cannot establish which ticker a payment belongs to.
+        return new(notices.Distinct().Take(2).ToArray() is [var single] ? single : null, AllowSummary: false);
     }
 
     private static FiiDistributionNotice? ParseFields(string text)

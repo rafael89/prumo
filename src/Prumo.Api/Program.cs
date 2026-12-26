@@ -66,6 +66,7 @@ builder.Services.AddScoped<NewAssetBootstrapService>();
 builder.Services.AddScoped<IDocumentSource>(provider => provider.GetRequiredService<CvmFnetDocumentSource>());
 builder.Services.AddSingleton<IFileStorage>(_ => new LocalFileStorage(builder.Configuration["Storage:RootPath"] ?? "/storage"));
 builder.Services.AddSingleton<IPdfTextExtractor, PdfPigTextExtractor>();
+builder.Services.AddSingleton<PortfolioGroupingCache>();
 // Count parsed documents independently of any framework caches.
 builder.Services.AddKeyedSingleton<IMemoryCache>(nameof(DividendForecastService),
     (_, _) => new MemoryCache(new MemoryCacheOptions { SizeLimit = 4096 }));

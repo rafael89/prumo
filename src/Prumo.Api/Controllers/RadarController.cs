@@ -21,7 +21,14 @@ public sealed class RadarController : ControllerBase
     private readonly PrumoDbContext db;
     private readonly IPortfolioAssessmentFreshnessEvaluator freshnessEvaluator;
     private readonly PortfolioAssessmentCurrentService currentAssessmentService;
-    public RadarController(PrumoDbContext db, IPortfolioAssessmentFreshnessEvaluator? freshnessEvaluator = null, PortfolioAssessmentCurrentService? currentAssessmentService = null) { this.db = db; this.freshnessEvaluator = freshnessEvaluator ?? new PortfolioAssessmentFreshnessEvaluator(); this.currentAssessmentService = currentAssessmentService ?? new PortfolioAssessmentCurrentService(db, new PortfolioImpactAssessmentService(), this.freshnessEvaluator, Microsoft.Extensions.Logging.Abstractions.NullLogger<PortfolioAssessmentCurrentService>.Instance); }
+    private readonly PortfolioGroupingCache? groupingCache;
+    public RadarController(PrumoDbContext db, IPortfolioAssessmentFreshnessEvaluator? freshnessEvaluator = null, PortfolioAssessmentCurrentService? currentAssessmentService = null, PortfolioGroupingCache? groupingCache = null)
+    {
+        this.groupingCache = groupingCache;
+        this.db = db;
+        this.freshnessEvaluator = freshnessEvaluator ?? new PortfolioAssessmentFreshnessEvaluator();
+        this.currentAssessmentService = currentAssessmentService ?? new PortfolioAssessmentCurrentService(db, new PortfolioImpactAssessmentService(), this.freshnessEvaluator, Microsoft.Extensions.Logging.Abstractions.NullLogger<PortfolioAssessmentCurrentService>.Instance);
+    }
 
     [HttpGet]
     public async Task<ActionResult<RadarResponse>> Get([FromQuery] Guid portfolioId, [FromQuery] AttentionPriority? priority, [FromQuery] AssessmentStatus? status, [FromQuery] bool? requiresAttention, [FromQuery] bool notificationPending = false, [FromQuery] string? asset = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 10, CancellationToken ct = default)
@@ -37,7 +44,7 @@ public sealed class RadarController : ControllerBase
                     || x.InvestmentEvent.DocumentAnalysis.Importance == AnalysisImportance.Relevant
                     || x.InvestmentEvent.RadarDetails != null));
         if (!string.IsNullOrWhiteSpace(asset)) query = query.Where(x => x.InvestmentEvent!.AffectedAssets.Any(a => EF.Functions.ILike(a.Ticker, $"%{asset.Trim()}%") || EF.Functions.ILike(a.Name, $"%{asset.Trim()}%")));
-        var reader = new PortfolioAssessmentReader(db, currentAssessmentService, freshnessEvaluator);
+        var reader = new PortfolioAssessmentReader(db, currentAssessmentService, freshnessEvaluator, groupingCache);
         var rows = await reader.ReadAsync(query, portfolio, targets, ct);
         var groups = rows.Where(x => RadarEventPolicy.Importance(x.Event, x.Importance) is AnalysisImportance.Critical or AnalysisImportance.Relevant)
             .GroupBy(x => x.CardId)
@@ -157,7 +164,7 @@ public sealed class RadarController : ControllerBase
             .Where(x => RadarEventPolicy.Importance(x.InvestmentEvent!) is AnalysisImportance.Critical or AnalysisImportance.Relevant)
             .ToList();
         assessments = assessments.Where(RadarAttentionNowPolicy.RequiresAttention).ToList();
-        var cards = await RadarCardReader.ReadAsync(db, portfolioId, ct);
+        var cards = await RadarCardReader.ReadAsync(db, portfolioId, ct, groupingCache);
         var selectedCards = assessments.Select(x => cards.GetValueOrDefault(x.InvestmentEvent!.DocumentAnalysisId, x.InvestmentEvent.DocumentAnalysisId)).ToHashSet();
         var analysisIds = cards.Where(x => selectedCards.Contains(x.Value)).Select(x => x.Key)
             .Concat(assessments.Select(x => x.InvestmentEvent!.DocumentAnalysisId)).Distinct().ToArray();
@@ -172,7 +179,7 @@ public sealed class RadarController : ControllerBase
 
     private async Task<List<PortfolioAssessment>> RelatedAssessments(PortfolioAssessment assessment, Guid portfolioId, CancellationToken ct)
     {
-        var cards = await RadarCardReader.ReadAsync(db, portfolioId, ct);
+        var cards = await RadarCardReader.ReadAsync(db, portfolioId, ct, groupingCache);
         var analysisId = assessment.InvestmentEvent!.DocumentAnalysisId;
         var cardId = cards.GetValueOrDefault(analysisId, analysisId);
         var analysisIds = cards.Where(x => x.Value == cardId).Select(x => x.Key).Append(analysisId).Distinct().ToArray();

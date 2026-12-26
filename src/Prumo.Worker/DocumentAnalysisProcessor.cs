@@ -152,11 +152,14 @@ public sealed partial class DocumentAnalysisProcessor
         document.MarkProcessing();
         logger.LogInformation("Iniciando extracao do documento {DocumentId} para o job {JobId}.", document.Id, job.Id);
 
-        PdfTextExtractionResult extraction;
-        await using (var pdfStream = await fileStorage.OpenReadAsync(document.FilePath, cancellationToken))
-        {
-            extraction = await pdfTextExtractor.ExtractAsync(pdfStream, cancellationToken);
-        }
+        // Only persist text for documents the forecast may also open. A queued document
+        // can arrive without its Asset navigation, so avoid an extra query for its class.
+        bool MayReport(AssetClass assetClass) => DocumentClassificationPolicy.MayReportDistribution(assetClass,
+            document.DocumentType, document.SourceCategory, document.SourceType, document.SourceSpecies);
+        var reusable = document.Asset is { } asset ? MayReport(asset.AssetClass)
+            : MayReport(AssetClass.Fii) || MayReport(AssetClass.BrazilianStock);
+        var extraction = await fileStorage.ExtractTextAsync(document.FilePath, reusable ? document.FileHash : null,
+            pdfTextExtractor, cancellationToken);
         if (!extraction.Succeeded)
         {
             logger.LogWarning("Falha na extracao do documento {DocumentId}: {Error}", document.Id, extraction.Error);

@@ -5,6 +5,15 @@ namespace Prumo.Domain.Tests;
 public sealed class FiiDistributionNoticeParserTests
 {
     [Fact]
+    public void Summary_cannot_override_an_explicit_ticker()
+    {
+        const string text = "CodigoAtivo: ABCD11\nValorProvento: 1,00\nDataPagamento: 2026-09-22";
+        const string summary = "Rendimentos de R$ 2,00 por cota. Pagamento em 22/09/2026.";
+        Assert.Null(FiiDistributionNoticeParser.Parse(text, "TEST11", summary));
+        Assert.Equal(1m, FiiDistributionNoticeParser.Parse(text, "ABCD11", summary)!.AmountPerUnit);
+    }
+
+    [Fact]
     public void Parses_official_fnet_notice_fields_without_confusing_base_and_payment_dates()
     {
         const string text = """

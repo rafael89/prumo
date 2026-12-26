@@ -9,7 +9,7 @@ using Prumo.Infrastructure.Persistence;
 
 namespace Prumo.Api.Services;
 
-internal sealed class PortfolioAssessmentReader(PrumoDbContext db, PortfolioAssessmentCurrentService currentAssessmentService, IPortfolioAssessmentFreshnessEvaluator freshnessEvaluator)
+internal sealed class PortfolioAssessmentReader(PrumoDbContext db, PortfolioAssessmentCurrentService currentAssessmentService, IPortfolioAssessmentFreshnessEvaluator freshnessEvaluator, PortfolioGroupingCache? groupingCache)
 {
     public async Task<List<PortfolioAssessmentReadRow>> ReadAsync(IQueryable<PortfolioAssessment> query, Portfolio portfolio, IReadOnlyList<TargetAllocation> targets, CancellationToken ct)
     {
@@ -50,7 +50,7 @@ internal sealed class PortfolioAssessmentReader(PrumoDbContext db, PortfolioAsse
         }
         rows = rows.Where(x => x.Assessment.Status == AssessmentStatus.Closed || Fresh(x)).ToList();
         foreach (var row in rows.Where(x => x.LegacyLiquidation)) row.Assessment.OverrideCapitalDecisionImpact(CapitalDecisionImpact.Block);
-        var cards = await RadarCardReader.ReadAsync(db, portfolioId, ct);
+        var cards = await RadarCardReader.ReadAsync(db, portfolioId, ct, groupingCache);
         return rows.Select(x => x with { CardId = cards.GetValueOrDefault(x.Event.DocumentAnalysisId, x.Event.DocumentAnalysisId) }).ToList();
     }
 

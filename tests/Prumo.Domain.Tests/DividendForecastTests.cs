@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
-using Npgsql;
 using Prumo.Api.Services;
 using Prumo.Application.Abstractions;
 using Prumo.Domain.Entities;
@@ -15,18 +14,9 @@ public sealed class DividendForecastTests
     public async Task PostgreSql_income_query_preserves_sao_paulo_month_boundaries()
     {
         var ct = TestContext.Current.CancellationToken;
-        var admin = new NpgsqlConnectionStringBuilder("Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=dev123");
-        var database = $"prumo_dividend_forecast_{Guid.NewGuid():N}";
-        await using var connection = new NpgsqlConnection(admin.ConnectionString);
-        await connection.OpenAsync(ct);
-        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", connection))
-            await create.ExecuteNonQueryAsync(ct);
-        try
+        var commands = 0;
+        await PostgresReadTest.RunAsync(async db =>
         {
-            var options = new DbContextOptionsBuilder<PrumoDbContext>()
-                .UseNpgsql(new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = database }.ConnectionString).Options;
-            await using var db = new PrumoDbContext(options);
-            await db.Database.MigrateAsync(ct);
             var (portfolio, asset) = await Seed(db, AssetClass.Fii, 100);
             var month = CurrentMonthDate(1).AddMonths(-1);
             var zone = TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo");
@@ -42,18 +32,36 @@ public sealed class DividendForecastTests
             AddAnalyzedFiiNotice(db, asset, 1m, month.AddMonths(-1), month.AddMonths(-1), start.AddDays(-1));
             await db.SaveChangesAsync(ct);
 
+            commands = 0;
             var result = await new DividendForecastService(db).GetAsync(portfolio.Id, ct, month);
 
             Assert.NotNull(result);
             Assert.Equal(month, result.ReferenceMonth);
             Assert.Equal(50m, result.EstimatedMonthlyAmount);
             Assert.Equal(month.AddMonths(1).AddDays(-1), Assert.Single(result.Items).PaymentDate);
-        }
-        finally
-        {
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", connection);
-            await drop.ExecuteNonQueryAsync(CancellationToken.None);
-        }
+            Assert.Equal(5, commands);
+
+            var baseDate = month.AddYears(-2);
+            AddAnalyzedFiiNotice(db, asset, 2m, month.AddDays(10), baseDate, start);
+            db.PortfolioPositionQuantities.AddRange(
+                new PortfolioPositionQuantity(portfolio.Id, asset.Id, LocalNoon(baseDate.AddDays(-1)), 3),
+                new PortfolioPositionQuantity(portfolio.Id, asset.Id, LocalNoon(baseDate).AddHours(11), 7),
+                new PortfolioPositionQuantity(portfolio.Id, asset.Id, LocalNoon(baseDate.AddDays(1)), 99));
+            await db.SaveChangesAsync(ct);
+            commands = 0;
+            var withHistory = await new DividendForecastService(db).GetAsync(portfolio.Id, ct, month);
+            Assert.Equal(14m, withHistory!.EstimatedMonthlyAmount);
+            Assert.Equal(6, commands);
+
+            var empty = new Portfolio("Vazia");
+            db.Portfolios.Add(empty);
+            await db.SaveChangesAsync(ct);
+            commands = 0;
+            var emptyResult = await new DividendForecastService(db).GetAsync(empty.Id, ct, month);
+            Assert.Empty(emptyResult!.Items);
+            Assert.Equal(2, commands);
+            Assert.Null(await new DividendForecastService(db).GetAsync(Guid.NewGuid(), ct, month));
+        }, _ => commands++);
     }
 
     [Theory]
@@ -90,7 +98,7 @@ public sealed class DividendForecastTests
     }
 
     [Fact]
-    public async Task New_analysis_invalidates_cached_fii_result_even_when_the_pdf_has_not_changed()
+    public async Task New_analysis_updates_fii_result_without_reading_the_same_pdf_again()
     {
         await using var db = CreateDb();
         var ct = TestContext.Current.CancellationToken;
@@ -100,7 +108,7 @@ public sealed class DividendForecastTests
             "Aviso aos Cotistas - Estruturado", "Rendimentos e Amortizações");
         await db.SaveChangesAsync(ct);
         using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 2 });
-        var storage = new MemoryStorage("");
+        var storage = new MemoryStorage("Aviso sem valor estruturado");
         var service = new DividendForecastService(db, storage, new TextExtractor(), cache);
         Assert.Equal(0m, (await service.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
 
@@ -111,7 +119,85 @@ public sealed class DividendForecastTests
         await db.SaveChangesAsync(ct);
 
         Assert.Equal(20m, (await service.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
+        Assert.Equal(1, storage.ReadCount);
+    }
+
+    [Fact]
+    public async Task Concurrent_requests_parse_a_shared_document_once()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new DbContextOptionsBuilder<PrumoDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new PrumoDbContext(options);
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 10);
+        var month = CurrentMonthDate(1).AddMonths(-1);
+        AddDownloadedDocument(db, asset, DocumentType.Other, LocalNoon(month),
+            "Aviso aos Cotistas - Estruturado", "Rendimentos e Amortizações");
+        await db.SaveChangesAsync(ct);
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 2 });
+        var storage = new MemoryStorage($"Valor do provento: 1,00\nData do pagamento: {month.AddDays(10):dd/MM/yyyy}");
+        var extractor = new PausedExtractor();
+        async Task<decimal> Request(CancellationToken token)
+        {
+            await using var context = new PrumoDbContext(options);
+            var service = new DividendForecastService(context, storage, extractor, cache);
+            return (await service.GetAsync(portfolio.Id, token, month))!.EstimatedMonthlyAmount;
+        }
+        var first = Request(ct);
+        await extractor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var others = Enumerable.Range(0, 5).Select(_ => Request(ct)).ToArray();
+        extractor.Resume.SetResult();
+        Assert.All(await Task.WhenAll(others.Append(first)), amount => Assert.Equal(10m, amount));
+        Assert.Equal(1, storage.ReadCount);
+    }
+
+    private sealed class PausedExtractor : IPdfTextExtractor
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<PdfTextExtractionResult> ExtractAsync(Stream pdf, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult();
+            await Resume.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            return await new TextExtractor().ExtractAsync(pdf, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task Failed_extraction_can_be_retried_without_changing_the_file()
+    {
+        await using var db = CreateDb();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, asset) = await Seed(db, AssetClass.Fii, 10);
+        var month = CurrentMonthDate(1).AddMonths(-1);
+        AddDownloadedDocument(db, asset, DocumentType.Other, LocalNoon(month),
+            "Aviso aos Cotistas - Estruturado", "Rendimentos e Amortizações");
+        await db.SaveChangesAsync(ct);
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 2 });
+        var storage = new MemoryStorage($"Valor do provento: 1,00\nData do pagamento: {month.AddDays(10):dd/MM/yyyy}");
+        var failed = new DividendForecastService(db, storage, new FailedExtractor(), cache);
+        var recovered = new DividendForecastService(db, storage, new TextExtractor(), cache);
+        Assert.Equal(0m, (await failed.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
+        Assert.Equal(10m, (await recovered.GetAsync(portfolio.Id, ct, month))!.EstimatedMonthlyAmount);
         Assert.Equal(2, storage.ReadCount);
+    }
+
+    [Fact]
+    public async Task Identical_stock_files_share_extraction_but_keep_distinct_document_metadata()
+    {
+        await using var db = CreateDb();
+        var ct = TestContext.Current.CancellationToken;
+        var (portfolio, asset) = await Seed(db, AssetClass.BrazilianStock, 10);
+        var month = CurrentMonthDate(1).AddMonths(-1);
+        foreach (var day in new[] { 1, 2 })
+            AddDownloadedDocument(db, asset, DocumentType.RelevantFact, LocalNoon(month.AddDays(day)), "Aviso aos Acionistas");
+        await db.SaveChangesAsync(ct);
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 2 });
+        var storage = new MemoryStorage($"Dividendos: R$ 1,00 por ação. Pagamento em {month.AddDays(19):dd/MM/yyyy}.");
+        var service = new DividendForecastService(db, storage, new TextExtractor(), cache);
+        var result = await service.GetAsync(portfolio.Id, ct, month);
+        Assert.Equal(10m, result!.EstimatedMonthlyAmount);
+        Assert.Equal(LocalNoon(month.AddDays(2)), Assert.Single(result.Items).ReferenceDate);
+        Assert.Equal(1, storage.ReadCount);
     }
 
     [Fact]
@@ -1047,6 +1133,12 @@ public sealed class DividendForecastTests
             Interlocked.Increment(ref readCount);
             return Task.FromResult<Stream>(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content)));
         }
+    }
+
+    private sealed class FailedExtractor : IPdfTextExtractor
+    {
+        public Task<PdfTextExtractionResult> ExtractAsync(Stream pdf, CancellationToken cancellationToken = default)
+            => Task.FromResult(new PdfTextExtractionResult(false, "", "Falha temporária"));
     }
 
     private sealed class TextExtractor : IPdfTextExtractor

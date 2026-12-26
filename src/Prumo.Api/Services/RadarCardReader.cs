@@ -6,10 +6,11 @@ namespace Prumo.Api.Services;
 
 internal static class RadarCardReader
 {
-    public static async Task<IReadOnlyDictionary<Guid, Guid>> ReadAsync(PrumoDbContext db, Guid portfolioId, CancellationToken ct)
+    public static async Task<IReadOnlyDictionary<Guid, Guid>> ReadAsync(PrumoDbContext db, Guid portfolioId, CancellationToken ct, PortfolioGroupingCache? cache)
     {
         var sources = await db.PortfolioAssessments.AsNoTracking()
             .Where(x => x.PortfolioId == portfolioId && x.InvestmentEvent!.DocumentAnalysis!.Document != null)
+            .OrderBy(x => x.InvestmentEventId).ThenBy(x => x.Id)
             .Select(x => new
             {
                 IsEligible = RadarEligibilityPolicy.IsEligible(x.InvestmentEvent!.EventType, x.InvestmentEvent.DocumentAnalysis!.Classification,
@@ -23,6 +24,7 @@ internal static class RadarCardReader
                 x.InvestmentEvent.EventType, x.InvestmentEvent.Summary,
                 x.InvestmentEvent.DocumentAnalysis.Document.Asset.Ticker)
             }).ToListAsync(ct);
-        return RadarCardGrouping.Build(sources.Where(x => x.IsEligible).Select(x => x.Source));
+        var eligible = sources.Where(x => x.IsEligible).Select(x => x.Source).ToArray();
+        return cache?.Radar(portfolioId, eligible) ?? RadarCardGrouping.Build(eligible);
     }
 }
