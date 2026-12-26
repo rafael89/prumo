@@ -37,6 +37,16 @@ test('the saved thesis renders as paragraphs with plain, escaped headings and in
   assert.doesNotMatch(hidden, /4\.386,79|13,21|<b>/)
 })
 
+test('distribution comes first and longer conclusions expand on demand', () => {
+  const html = render({ reviewConsiderations: ['Confira os riscos.'] }, false,
+    'Primeira frase. Segunda frase. Terceira frase.', {
+      allocations: [{ ticker: 'AAA3', unitPrice: 25, amount: 4397, limitations: ['Dado incompleto'] }],
+      allocatedAmount: 4397, unallocatedAmount: 3,
+    })
+  assert.match(html, /Distribuição proposta.*Conclusão da análise.*Primeira frase\. Segunda frase\.<\/p><details class="[^"]*"><summary[^>]*>Ver análise completa<\/summary>.*Terceira frase\./s)
+  assert.doesNotMatch(html, /Limites dos dados|Dado incompleto|Saldo disponível|mais uma unidade|<details open/)
+})
+
 test('legacy multi-asset simulations and retained AI proposals still explain the balance', () => {
   assert.match(render({}), /99,70%.*mais uma unidade/)
   const html = render({ executionPath: 'review-fallback', balanceReason: 'StrategicReserve' })

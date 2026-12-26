@@ -4,7 +4,7 @@ import { LoadingState } from '../components/LoadingState'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faCircleInfo, faCopy, faWandMagicSparkles } from '@fortawesome/free-solid-svg-icons'
+import { faCopy, faWandMagicSparkles } from '@fortawesome/free-solid-svg-icons'
 import { AppDialog } from '../components/AppDialog'
 import { parseDecimalInput } from '../utils/decimalInput'
 import { getJson, getOptionalJson, sendJson } from '../api/client'
@@ -142,11 +142,9 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
     reasons.map(text => displayReason(conclusion ? text : translateContributionContext(text))),
     privacyHidden ? [] : completed?.analysis?.reviewConsiderations,
   )
-  const limitations = completed?.allocations.flatMap(item => (item.limitations ?? [])
-    .filter(text => !paragraphs.some(paragraph => paragraph.includes(text)))
-    .map(text => ({ ticker: item.ticker, text }))) ?? []
+  const showBalance = completed && completed.unallocatedAmount > 5
   const alternatives = completed?.avoidedCandidates ?? []
-  const hasNotes = Boolean(review.length || alternatives.length || limitations.length)
+  const hasNotes = Boolean(review.length || alternatives.length)
 
   return <section className="contribution-modern mx-auto w-full max-w-358 min-w-0 px-6 pb-24 pt-3">
     <div className="rounded-[1.75rem] border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
@@ -172,39 +170,7 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
         Informe um valor para comparar os ativos da sua carteira considerando sua estratégia e os eventos recentes.
       </p>}
       {completed && <>
-        <div className={hasNotes ? 'mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] lg:gap-8' : 'mt-6'}>
-          <article className="min-w-0">
-            <h2 className="mb-4 flex items-center gap-3 text-xl font-semibold text-slate-900">
-              <span className="h-5 w-1 rounded-full bg-amber-500" aria-hidden="true" />
-              {hasAllocation ? 'Conclusão da análise' : 'Sem compra proposta'}
-            </h2>
-            {completed.analysis?.reviewQualityCheck?.accepted === false && <p className="mb-3 text-sm text-amber-700">
-              O Prumo manteve a proposta inicial. {displayReason(completed.analysis.reviewQualityCheck.explanation)}
-            </p>}
-            {(isFallback || completed.analysis?.selectionMode === 'single-safe-scenario') && <p className="mb-3 text-sm leading-6 text-slate-600">{displayReason(contextMessage)}</p>}
-            <ContributionContext paragraphs={paragraphs} />
-            {!hasAllocation && balanceMessage && <p className="mt-3 text-sm text-slate-600">{balanceMessage}</p>}
-          </article>
-          {hasNotes && <aside className="min-w-0 space-y-5 border-t border-slate-200 pt-5 text-sm leading-6 text-slate-700 wrap-anywhere lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
-            {limitations.length > 0 && <section>
-              <h3 className="mb-2 flex items-center gap-2 font-semibold text-slate-900"><FontAwesomeIcon icon={faCircleInfo} className="text-slate-500" />Limites dos dados</h3>
-              {limitations.map(item => <p key={item.ticker + item.text} className="mt-2"><strong>{item.ticker}</strong> · {displayReason(item.text)}</p>)}
-            </section>}
-            {alternatives.length > 0 && <section>
-              <h3 className="mb-2 font-semibold text-slate-900">Alternativas consideradas</h3>
-              {alternatives.map(candidate => <details key={candidate.assetId} className="border-b border-slate-100 py-2">
-                <summary className="cursor-pointer font-semibold">{candidate.ticker} <span className="ml-1 text-xs font-normal text-slate-500">{classLabels[candidate.assetClass]}</span></summary>
-                <p className="mt-2">{displayReason(translateContributionContext(candidate.reason))}</p>
-                {!privacyHidden && <PositionPrice comparison={candidate.priceComparison} />}
-              </details>)}
-            </section>}
-            {review.length > 0 && <details open={window.matchMedia('(min-width: 1024px)').matches}>
-              <summary className="cursor-pointer font-semibold text-slate-900">Ressalvas da revisão ({review.length})</summary>
-              <ul className="mt-3 list-disc space-y-3 pl-4 text-[13px] leading-5 marker:text-amber-600">{review.map(text => <li key={text} className="whitespace-pre-line">{text}</li>)}</ul>
-            </details>}
-          </aside>}
-        </div>
-        <section className="mt-7 border-t border-slate-200 pt-6">
+        <section className="mt-6">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <h2 className="text-xl font-semibold text-slate-900">{hasAllocation ? 'Distribuição proposta' : 'Saldo disponível'}</h2>
             <strong className="text-lg tabular-nums sm:text-xl">{money(hasAllocation ? completed.allocatedAmount : completed.unallocatedAmount, privacyHidden)}</strong>
@@ -229,10 +195,10 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
                 ? <PositionPrice comparison={item.priceComparison} />
                 : item.assetId && !!item.unitPrice && <p className="mt-2 text-xs text-slate-500">Preço médio de aquisição indisponível.</p>)}
             </div>)}</div>
-            {completed.unallocatedAmount > 0 && <p className="mt-4 flex justify-between border-t border-slate-100 pt-3 text-sm text-slate-600">
+            {showBalance && <p className="mt-4 flex justify-between border-t border-slate-100 pt-3 text-sm text-slate-600">
               <span>Saldo disponível</span><strong>{money(completed.unallocatedAmount, privacyHidden)}</strong>
             </p>}
-            {balanceMessage && <p className="mt-1 text-xs leading-5 text-slate-500">{balanceMessage}</p>}
+            {showBalance && balanceMessage && <p className="mt-1 text-xs leading-5 text-slate-500">{balanceMessage}</p>}
             <PortfolioImpact decision={completed.decision} impact={completed.portfolioImpact?.map(displayReason)} />
             {completed.allocations.length > 0 && <div className="mt-5 border-t border-slate-100 pt-4">
               <h3 className="text-sm font-semibold text-slate-900">Registro do aporte</h3>
@@ -243,6 +209,34 @@ export function ContributionSectionModern({ portfolioId, positions, privacyHidde
             </div>}
           </>}
         </section>
+        <div className={`mt-6 border-t border-slate-200 pt-5 ${hasNotes ? 'grid gap-6 lg:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] lg:gap-8' : ''}`}>
+          <article className="min-w-0">
+            <h2 className="mb-4 flex items-center gap-3 text-xl font-semibold text-slate-900">
+              <span className="h-5 w-1 rounded-full bg-amber-500" aria-hidden="true" />
+              {hasAllocation ? 'Conclusão da análise' : 'Sem compra proposta'}
+            </h2>
+            {completed.analysis?.reviewQualityCheck?.accepted === false && <p className="mb-3 text-sm text-amber-700">
+              O Prumo manteve a proposta inicial. {displayReason(completed.analysis.reviewQualityCheck.explanation)}
+            </p>}
+            {(isFallback || completed.analysis?.selectionMode === 'single-safe-scenario') && <p className="mb-3 text-sm leading-6 text-slate-600">{displayReason(contextMessage)}</p>}
+            <ContributionContext paragraphs={paragraphs} />
+            {!hasAllocation && balanceMessage && <p className="mt-3 text-sm text-slate-600">{balanceMessage}</p>}
+          </article>
+          {hasNotes && <aside className="min-w-0 space-y-5 border-t border-slate-200 pt-5 text-sm leading-6 text-slate-700 wrap-anywhere lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
+            {alternatives.length > 0 && <section>
+              <h3 className="mb-2 font-semibold text-slate-900">Alternativas consideradas</h3>
+              {alternatives.map(candidate => <details key={candidate.assetId} className="border-b border-slate-100 py-2">
+                <summary className="cursor-pointer font-semibold">{candidate.ticker} <span className="ml-1 text-xs font-normal text-slate-500">{classLabels[candidate.assetClass]}</span></summary>
+                <p className="mt-2">{displayReason(translateContributionContext(candidate.reason))}</p>
+                {!privacyHidden && <PositionPrice comparison={candidate.priceComparison} />}
+              </details>)}
+            </section>}
+            {review.length > 0 && <details>
+              <summary className="cursor-pointer font-semibold text-slate-900">Ressalvas da revisão ({review.length})</summary>
+              <ul className="mt-3 list-disc space-y-3 pl-4 text-[13px] leading-5 marker:text-amber-600">{review.map(text => <li key={text} className="whitespace-pre-line">{text}</li>)}</ul>
+            </details>}
+          </aside>}
+        </div>
       </>}
       {completed?.analysis && <details className="mt-6 border-t border-slate-100 pt-4 text-xs text-slate-500"><summary className="cursor-pointer font-semibold text-slate-600">Dados e critérios usados nesta análise</summary><div className="mt-3 grid gap-2 sm:grid-cols-2">{completed.analysis.evaluatedCompositions ? <span>Composições avaliadas pelo motor local: {completed.analysis.evaluatedCompositions}</span> : null}<span>Gerado em: {completed.analysis.generatedAt ? new Date(completed.analysis.generatedAt).toLocaleString('pt-BR') : 'não informado'}</span><span>Decisor: {completed.analysis.decisionEngineVersion ?? completed.analysis.engineVersion ?? 'não informado'}</span><span>Motor-base: {completed.analysis.baselineEngineVersion ?? completed.analysis.engineVersion ?? 'não informado'}</span><span>Provedor/modelo: {[completed.analysis.provider, completed.analysis.model].filter(Boolean).join(' · ') || 'não informado'}</span><span>Política: {completed.analysis.policyVersion ?? 'não informado'}</span><span>Versões dos assessments: {completed.analysis.assessmentVersions?.join(', ') || 'não informado'}</span></div><p className="mt-3 leading-5">O resultado é um cenário calculado com os dados disponíveis no momento. Confira os documentos e informações oficiais antes de decidir.</p>{!privacyHidden && completed.analysis.criteriaJson && <details className="relative mt-4 rounded-xl border border-slate-200 bg-slate-950/95 p-3 text-slate-200"><summary className="cursor-pointer pr-28 font-semibold text-slate-100">Exibir critérios utilizados</summary><CopyCriteriaJsonButton value={completed.analysis.criteriaJson} /><pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap wrap-break-word text-[11px] leading-5">{translatedCriteriaJson(completed.analysis.criteriaJson)}</pre></details>}</details>}
       <p role="note" className="mt-6 border-t border-slate-100 pt-4 text-xs leading-5 text-slate-500">As informações apresentadas pelo Prumo têm caráter exclusivamente informativo e educacional. Os cenários calculados não constituem recomendação ou aconselhamento financeiro. Considere seus objetivos e perfil de risco e valide as informações antes de investir. Você é responsável pela decisão final.</p>
